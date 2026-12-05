@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/ledger@1",
+  "title": "QSF Coverage Ledger (.qsf/ledger.json)",
+  "type": "object",
+  "required": ["schema", "skill_version", "items"],
+  "additionalProperties": false,
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "required": ["commit", "dirty", "tree_sha"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": { "type": "string", "minLength": 7 },
+        "dirty": { "type": "boolean" },
+        "tree_sha": { "type": "string", "minLength": 7 }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "qsf/ledger@1" },
+    "skill_version": { "type": "string", "minLength": 1 },
+    "items": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["c", "exercised", "verified", "oracle_ref", "oracle", "oracle_source", "expectation_stale", "binding_stale", "binding_results", "last_run"],
+        "additionalProperties": false,
+        "properties": {
+          "c": { "enum": [0, 0.0, 0.3, 0.5, 0.7, 1, 1.0] },
+          "exercised": { "type": "boolean" },
+          "verified": { "type": "boolean" },
+          "oracle_ref": { "type": "string", "pattern": "^OR-[0-9]{3}$" },
+          "oracle": { "enum": ["O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8"] },
+          "oracle_source": { "enum": ["intent", "implementation", "disputed"] },
+          "expectation_stale": { "type": "boolean" },
+          "binding_stale": { "type": "boolean" },
+          "suite_only_pass": { "type": "boolean" },
+          "last_run": { "type": "string", "minLength": 1 },
+          "binding_results": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["required", "mode", "test_case", "assertion_ref", "run_status", "c", "binding_stale", "stale_reason", "run_id", "env_vars", "source_snapshot", "evidence"],
+              "additionalProperties": false,
+              "properties": {
+                "required": { "type": "boolean" },
+                "mode": { "enum": ["dedicated_case", "assertion_trace", "suite_only"] },
+                "test_case": { "type": "string", "minLength": 1 },
+                "assertion_ref": { "type": "string", "minLength": 1 },
+                "run_status": { "enum": ["pass", "fail", "skip", "error", "not_run"] },
+                "c": { "enum": [0, 0.0, 0.3, 0.5, 0.7, 1, 1.0] },
+                "binding_stale": { "type": "boolean" },
+                "stale_reason": { "type": ["string", "null"] },
+                "has_assertion_receipt": { "type": "boolean" },
+                "run_id": { "type": "string", "minLength": 1 },
+                "env_vars": { "type": "object", "additionalProperties": { "type": "string" } },
+                "source_snapshot": { "$ref": "#/$defs/snapshot" },
+                "evidence": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

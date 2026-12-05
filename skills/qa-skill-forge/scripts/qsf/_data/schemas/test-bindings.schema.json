@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/test-bindings@1",
+  "title": "QSF Test Bindings (bundled in SKILL assets/test-bindings.json)",
+  "type": "object",
+  "required": ["schema", "bindings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/test-bindings@1" },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": [
+            "binding_id",
+            "uid",
+            "required",
+            "cmd_id",
+            "env_vars",
+            "test_file",
+            "test_name_pattern",
+            "assertion_ref",
+            "oracle_ref",
+            "verified_expectation_sha256",
+            "verified_test_sha256",
+            "mode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "binding_id": { "type": "string", "pattern": "^B-[0-9]{2,3}$" },
+            "uid": { "type": "string", "minLength": 1 },
+            "required": { "type": "boolean" },
+            "cmd_id": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" },
+            "env_vars": { "type": "object", "additionalProperties": { "type": "string" } },
+            "test_file": { "type": "string", "minLength": 1 },
+            "test_name_pattern": { "type": "string", "minLength": 1 },
+            "assertion_ref": { "type": "string", "pattern": "^.+#L[0-9]+(-L[0-9]+)?$" },
+            "test_body_ref": { "type": "string", "pattern": "^.+#L[0-9]+(-L[0-9]+)?$" },
+            "oracle_ref": { "type": "string", "pattern": "^OR-[0-9]{3}$" },
+            "verified_expectation_sha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+            "verified_test_sha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+            "mode": { "enum": ["dedicated_case", "assertion_trace"] }
+          }
+        }
+      }
+    }
+  }
+}

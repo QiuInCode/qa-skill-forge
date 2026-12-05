@@ -1,0 +1,64 @@
+# qa-skill-forge KB v0 — Gameplay & Balance Checklist (DESIGN.md §13.1)
+
+[[check]]
+id = "G1-INVARIANT-RULES"
+group = "rules"
+level = "A"
+statement = "规则引擎不变量成立：资源非负、上限不越界、存档读写往返一致、同一种子结果可复现"
+method = "属性测试 + 同种子重放对比"
+evidence = ["run_log"]
+severity_default = "S1"
+
+[[check]]
+id = "G2-NO-DEAD-ENDS"
+group = "solvability"
+level = "A"
+statement = "不存在死局或不可恢复软锁；关卡/目标在确定性求解或模拟中可达成"
+method = "已有模拟器阈值 / GTP BFS 求解器"
+evidence = ["sim_report"]
+severity_default = "S1"
+
+[[check]]
+id = "G2-NO-DEAD-CONTENT"
+group = "content"
+level = "A"
+statement = "内容表引用完整无悬空 ID，关键机制/卡牌/道具在模拟中被实际触达"
+method = "内容校验脚本 + 模拟使用统计"
+evidence = ["validate_log", "sim_report"]
+severity_default = "S2"
+
+[[check]]
+id = "G3-DIFFICULTY-CURVE"
+group = "progression"
+level = "A"
+statement = "各 persona 进度与失败率落在配置阈值带内，相邻阶段无超过上限的难度跳变"
+method = "多 persona 模拟 + Wilson 95% 置信区间判定"
+evidence = ["sim_report"]
+severity_default = "S2"
+
+[[check]]
+id = "G4-ECONOMY-THRESHOLDS"
+group = "economy"
+level = "A"
+statement = "长局资源囤积/短缺、活动完成率与关键节点达成时间符合设计阈值，无无限刷取套利"
+method = "蒙特卡洛长局模拟对照 sim-thresholds"
+evidence = ["sim_report"]
+severity_default = "S2"
+
+[[check]]
+id = "G5-ONBOARDING-CLARITY"
+group = "experience"
+level = "J"
+statement = "新机制上线前有清晰教学，玩家随时知晓当前目标，失败原因可理解且可快速重试"
+method = "新手 persona 试玩走查 + 截图证据"
+evidence = ["screenshot", "judge_log"]
+severity_default = "S2"
+
+[[check]]
+id = "G5-FUN-AND-FEEL"
+group = "experience"
+level = "H"
+statement = "手感、节奏趣味性、美术审美与叙事沉浸感（AI 仅提供观察记录，最终结论由人工判定）"
+method = "人工试玩评审"
+evidence = ["human_review"]
+severity_default = "S3"

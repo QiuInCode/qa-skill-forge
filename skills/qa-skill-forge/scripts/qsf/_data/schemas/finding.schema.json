@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/finding@1",
+  "title": "QSF Finding Record",
+  "type": "object",
+  "required": ["id", "title", "category", "severity", "confidence", "oracle", "files", "symptom", "repro", "evidence", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^FD-[0-9]{8}-[0-9]{3}$" },
+    "title": { "type": "string", "minLength": 1 },
+    "category": {
+      "enum": ["business", "functional", "state", "data", "ux", "a11y", "gameplay", "perf", "compat", "security", "content"]
+    },
+    "severity": { "enum": ["S1", "S2", "S3", "S4"] },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "oracle": {
+      "type": "object",
+      "required": ["level", "oracle_source", "expected", "actual"],
+      "properties": {
+        "level": { "enum": ["O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8"] },
+        "ref": { "type": "string", "pattern": "^OR-[0-9]{3}$" },
+        "oracle_source": { "enum": ["intent", "implementation", "disputed"] },
+        "expected": { "type": "string", "minLength": 1 },
+        "actual": { "type": "string", "minLength": 1 }
+      }
+    },
+    "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "symptom": { "type": "string", "minLength": 1 },
+    "repro": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["kind", "ref"],
+        "properties": {
+          "kind": { "enum": ["code", "doc", "config", "run", "observe", "human"] },
+          "ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "ledger_refs": { "type": "array", "items": { "type": "string" } },
+    "status": { "enum": ["new", "confirmed", "false_positive", "wontfix"] },
+    "found_by": {
+      "type": "object",
+      "properties": {
+        "agent": { "type": "string" },
+        "mode": { "enum": ["quick", "feature", "explore", "ux", "game", "release"] },
+        "charter": { "type": "string", "pattern": "^CH-[0-9]{3}$" }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+out/
+artifacts/
+*.egg-info/
+*.log
+.env
+.env.*
+.qsf/
+bench/private/

@@ -1,0 +1,37 @@
+# qa-skill-forge KB v0 — Accessibility (WCAG 2.2 AA / HIG / M3) Checklist
+
+[[check]]
+id = "A11Y-NAME-ROLE-VALUE"
+group = "page"
+level = "A"
+statement = "可交互控件均具备有效无障碍名称、角色与状态（WCAG 4.1.2），图片含替代文本（1.1.1）"
+method = "axe-core / 移动端无障碍层级扫描"
+evidence = ["a11y_report"]
+severity_default = "S2"
+
+[[check]]
+id = "A11Y-CONTRAST"
+group = "page"
+level = "A"
+statement = "正文对比度 ≥ 4.5:1，大号文本与关键非文本元素 ≥ 3:1（WCAG 1.4.3 / 1.4.11）"
+method = "axe-core / 样式对比度计算"
+evidence = ["a11y_report"]
+severity_default = "S3"
+
+[[check]]
+id = "A11Y-TOUCH-TARGET"
+group = "page"
+level = "A"
+statement = "触控目标尺寸达标（Web ≥ 24x24 CSS px，iOS ≥ 44pt，Android ≥ 48dp）"
+method = "DOM 盒模型 / 原生视图层级尺寸检查"
+evidence = ["a11y_report"]
+severity_default = "S3"
+
+[[check]]
+id = "A11Y-FOCUS-VISIBLE"
+group = "journey"
+level = "A"
+statement = "键盘焦点可见且不被固定层遮挡（WCAG 2.4.7 / 2.4.11），软键盘不遮挡输入框"
+method = "Tab 遍历与焦点矩形校验"
+evidence = ["screenshot", "a11y_report"]
+severity_default = "S3"

@@ -1,0 +1,51 @@
+---
+name: "{{skill_name}}"
+description: "{{description}}"
+license: "Apache-2.0"
+metadata:
+  generator: "qsf/{{qsf_version}}"
+  source-commit: "{{source_commit}}"
+---
+
+# {{project_name}} testing
+
+## Scope & Won't-Test
+<!-- qsf:slot id=scope budget=120 -->
+
+## First steps
+- **日常改动快检（推荐，1 次调用）**：`python3 .agents/skills/{{skill_name}}/scripts/qsf_rt.py quick --diff origin/{{default_branch}}`
+- **深度模式（feature / explore / ux / game / release）**：先运行 `freshness`（退出码 20 时先转告 `regen_hint`）与 `env`。
+
+## Quick commands (verified)
+{{quick_commands_table}}
+
+完整列表：references/commands.md
+
+## Decision tree
+<!-- qsf:slot id=decision-tree budget=160 -->
+
+## Modes
+- **quick**：执行局部快检门禁，受影响 P0 逐项达标、P1 无阻断缺口即停手。
+- **feature**：从 references/coverage-map.md 选 P0/P1 缺口项，按技术卡补测并标明需求 ID。
+- **explore**：从 references/charters.md 按风险挑 charter 限时探索。
+- **ux**：按 references/ux-audit.md 先跑 `[A]` 自动检查，再做认知走查与 `[J]` 检查。
+- **game**：按 references/gameplay-audit.md 先跑求解/模拟与阈值对照，再做体验走查。
+- **release**：全量门禁 + 平台矩阵 + 回归复验 + 残余风险汇报。
+
+## Oracle rules
+优先级：硬信号（O1）> 规格断言（O2）> 不变量（O3）> 蜕变（O4）> 差分（O5）> 快照（O6）> LLM 判定（O7）> 人工（O8）。
+- 禁止为让测试变绿而放宽断言、删除测试或加 skip。
+- 无 `run` 或 `observe` 证据不得报告通过；仅有 O1 信号的项不得写成已验证。
+- 期望值来自 `intent`（doc/config/human）才计强验证；仅来自源码实现的项上限 `c = 0.7`。
+详见 references/oracles.md
+
+## Red lines
+<!-- qsf:human id=red-lines -->
+{{red_lines_list}}
+<!-- /qsf:human -->
+
+## Reporting
+用 `python3 .agents/skills/{{skill_name}}/scripts/qsf_rt.py report` 生成报告，遵循 `assets/report-template.md`。
+
+## Reference index
+{{reference_index_table}}

@@ -1,0 +1,56 @@
+# qa-skill-forge KB v0 — Oracle Ladder & Scoring Rules (DESIGN.md §11)
+
+[levels.O1]
+name = "硬信号"
+strength = "strong_fail_only"
+base_c = 0.3
+
+[levels.O2]
+name = "规格断言"
+strength = "strong"
+base_c = 1.0
+
+[levels.O3]
+name = "不变量 / 属性"
+strength = "strong"
+base_c = 1.0
+
+[levels.O4]
+name = "蜕变关系"
+strength = "strong"
+base_c = 1.0
+
+[levels.O5]
+name = "差分"
+strength = "strong"
+base_c = 1.0
+unconfirmed_diff_c = 0.7
+
+[levels.O6]
+name = "快照 / 基线"
+strength = "weak"
+base_c = 0.7
+
+[levels.O7]
+name = "LLM/VLM 判定"
+strength = "weak"
+base_c_calibrated = 0.7
+base_c_uncalibrated = 0.5
+calibration_kappa_min = 0.6
+
+[levels.O8]
+name = "人工"
+strength = "human"
+base_c = 1.0
+
+[source_caps]
+intent = 1.0
+implementation = 0.7
+disputed = 0.0
+
+[stale_caps]
+deps_drifted = 0.3
+expectation_stale = 0.3
+binding_stale = 0.3
+suite_only = 0.3
+unverified_assertion = 0.3

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/universe@1",
+  "title": "QSF Coverage Universe (bundled in SKILL assets/universe.json)",
+  "type": "object",
+  "required": ["schema", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/universe@1" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["uid", "dim", "ref", "label", "weight", "risk_refs", "required_c", "deps_hash"],
+        "additionalProperties": false,
+        "properties": {
+          "uid": { "type": "string", "minLength": 1 },
+          "dim": {
+            "enum": ["requirement", "rule", "data", "state", "transition", "invariant", "screen_state", "journey", "content", "platform", "quality", "ux_check", "game_check", "risk"]
+          },
+          "ref": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+          "risk_refs": { "type": "array", "items": { "type": "string", "pattern": "^R-[0-9]{3}$" } },
+          "required_c": { "type": "number", "minimum": 0, "maximum": 1 },
+          "suggested": { "type": "array", "items": { "type": "string", "pattern": "^TA-[0-9]{3}$" } },
+          "exempt": { "type": "boolean" },
+          "exclusion_ref": { "type": "string", "pattern": "^EX-[0-9]{3}$" },
+          "module_refs": { "type": "array", "items": { "type": "string" } },
+          "deps_files": { "type": "array", "items": { "type": "string" } },
+          "deps_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    }
+  }
+}

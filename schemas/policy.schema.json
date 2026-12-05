@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/policy@1",
+  "title": "QSF Runtime Policy Bundle (bundled in SKILL assets/policy.json for clean-clone execution)",
+  "type": "object",
+  "required": ["schema", "oracles", "risks", "gates", "exclusions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/policy@1" },
+    "oracles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["level", "oracle_source", "expectation_text", "expectation_sha256", "expectation_deps", "expectation_deps_sha"],
+        "additionalProperties": false,
+        "properties": {
+          "level": { "enum": ["O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8"] },
+          "oracle_source": { "enum": ["intent", "implementation", "disputed"] },
+          "calibrated": { "type": "boolean" },
+          "expectation_text": { "type": "string", "minLength": 1 },
+          "expectation_sha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+          "expectation_deps": { "type": "array", "items": { "type": "string" } },
+          "expectation_deps_sha": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+          "mechanical_check": {
+            "type": "object",
+            "required": ["op", "value"],
+            "properties": {
+              "op": { "enum": ["==", ">=", "<=", ">", "<"] },
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "risks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["L", "I", "tier", "depth"],
+        "additionalProperties": false,
+        "properties": {
+          "L": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "I": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "tier": { "enum": ["P0", "P1", "P2"] },
+          "depth": { "enum": ["deep", "standard", "smoke"] }
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["quick", "release"],
+      "additionalProperties": false,
+      "properties": {
+        "quick": {
+          "type": "object",
+          "required": ["commands", "min_cov"],
+          "properties": {
+            "commands": { "type": "array", "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "fallback_commands": { "type": "array", "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "non_test_globs": { "type": "array", "items": { "type": "string" } },
+            "require_all_p0_verified": { "type": "boolean" },
+            "min_cov": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } }
+          }
+        },
+        "release": {
+          "type": "object",
+          "required": ["commands", "require_all_p0_verified", "min_cov", "max_residual_risk"],
+          "properties": {
+            "commands": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "require_all_p0_verified": { "const": true },
+            "min_cov": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
+            "max_residual_risk": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "exclusions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["scope", "reason"],
+        "properties": {
+          "scope": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

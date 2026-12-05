@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/run@1",
+  "title": "QSF Command Run Record (.qsf/runs/<run-id>/run.json)",
+  "type": "object",
+  "required": ["schema", "run_id", "cmd_id", "cmd", "cwd", "env_vars", "source_snapshot", "exit", "duration_s", "started_at", "output_sha"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/run@1" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "cmd_id": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" },
+    "cmd": { "type": "string", "minLength": 1 },
+    "cwd": { "type": "string", "minLength": 1 },
+    "env_vars": { "type": "object", "additionalProperties": { "type": "string" } },
+    "source_snapshot": {
+      "type": "object",
+      "required": ["commit", "dirty", "tree_sha"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": { "type": "string", "minLength": 7 },
+        "dirty": { "type": "boolean" },
+        "tree_sha": { "type": "string", "minLength": 7 }
+      }
+    },
+    "exit": { "type": "integer" },
+    "duration_s": { "type": "number", "minimum": 0 },
+    "started_at": { "type": "string", "minLength": 1 },
+    "output_sha": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test_file", "test_name", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "test_file": { "type": "string", "minLength": 1 },
+          "test_name": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["pass", "fail", "skip", "error"] },
+          "duration_s": { "type": "number", "minimum": 0 },
+          "assertion_receipts": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

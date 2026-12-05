@@ -1,0 +1,33 @@
+# qa-skill-forge KB v0 — Risk Scoring & Ship-Ready Tiering (DESIGN.md §12.2)
+
+[likelihood.weights]
+churn_pct = 0.30
+fix_hotspot_pct = 0.25
+complexity_pct = 0.15
+no_tests = 0.15
+external_dep = 0.10
+new_code_pct = 0.05
+
+[impact.tags]
+money = 5
+save_data_loss = 5
+privacy = 5
+safety = 5
+progression_block = 4
+first_session = 4
+store_compliance = 4
+crash = 4
+core_loop = 3
+economy_balance = 3
+secondary_feature = 2
+cosmetic = 1
+
+[depth]
+deep = 15
+deep_min_impact = 5
+standard = 8
+
+[tier]
+P0 = "deep"
+P1 = "standard"
+P2 = "smoke"

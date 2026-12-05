@@ -1,0 +1,41 @@
+# qa-skill-forge KB — Release Readiness Checklist (DESIGN.md §8.1)
+
+[[check]]
+id = "REL-P0-STRONG"
+group = "gate"
+level = "A"
+applies_when = { path = "risks", op = "exists", value = true }
+statement = "所有非豁免 P0 项在当前源码快照下逐项达到 StrongVerified（c = 1.0，intent 来源，无期望或绑定漂移）"
+method = "qsf_rt report --mode release"
+evidence = ["run_log", "ledger"]
+severity_default = "S1"
+
+[[check]]
+id = "REL-NO-SECRET"
+group = "security"
+level = "A"
+applies_when = { path = "environment.forbidden_actions", op = "exists", value = true }
+statement = "产物与配置不含硬编码密钥、.env 泄露、个人绝对路径、设备 UDID 或签名团队"
+method = "qsf lint"
+evidence = ["lint_report"]
+severity_default = "S1"
+
+[[check]]
+id = "REL-REGRESSION"
+group = "regression"
+level = "A"
+applies_when = { path = "features", op = "exists", value = true }
+statement = "上次发现的 S1/S2 缺陷在当前快照下已回归验证且无新引入失败"
+method = "qsf_rt finding list + targeted regression run"
+evidence = ["run_log", "finding"]
+severity_default = "S2"
+
+[[check]]
+id = "REL-SAVE-MIGRATION"
+group = "persistence"
+level = "A"
+applies_when = { path = "classification.criticality.save_data", op = "in", value = ["med", "high"] }
+statement = "旧版本存档升级/覆盖安装后不丢字段、不回档、不崩溃"
+method = "save-load roundtrip test with fixture from previous schema version"
+evidence = ["run_log"]
+severity_default = "S1"

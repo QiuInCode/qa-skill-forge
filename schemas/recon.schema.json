@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/recon@1",
+  "title": "QSF Recon Output",
+  "type": "object",
+  "required": ["schema", "target", "languages", "ecosystems", "platforms", "tests", "modules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/recon@1" },
+    "target": {
+      "type": "object",
+      "required": ["path", "source_snapshot"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "source_snapshot": {
+          "type": "object",
+          "required": ["commit", "dirty", "tree_sha"],
+          "additionalProperties": false,
+          "properties": {
+            "commit": { "type": "string", "minLength": 7 },
+            "dirty": { "type": "boolean" },
+            "tree_sha": { "type": "string", "minLength": 7 }
+          }
+        }
+      }
+    },
+    "languages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "files", "loc"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "files": { "type": "integer", "minimum": 0 },
+          "loc": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "ecosystems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "manifest"],
+        "properties": {
+          "kind": { "type": "string", "minLength": 1 },
+          "manifest": { "type": "string", "minLength": 1 },
+          "scripts": { "type": "object", "additionalProperties": { "type": "string" } },
+          "frameworks": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "platforms": { "type": "array", "items": { "type": "string" } },
+    "app_kind_signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "score", "evidence"],
+        "properties": {
+          "kind": { "type": "string" },
+          "score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "required": ["dirs", "files", "frameworks"],
+      "properties": {
+        "dirs": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "integer", "minimum": 0 },
+        "frameworks": { "type": "array", "items": { "type": "string" } },
+        "e2e_scripts": { "type": "array", "items": { "type": "string" } },
+        "coverage_reports": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ci": { "type": "array", "items": { "type": "object" } },
+    "docs": { "type": "array", "items": { "type": "object" } },
+    "entry_points": { "type": "object" },
+    "content_data": { "type": "array", "items": { "type": "object" } },
+    "i18n": { "type": "object" },
+    "test_hooks": { "type": "array", "items": { "type": "object" } },
+    "git": { "type": "object" },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "path", "loc", "files", "has_tests", "complexity", "new_code_ratio", "external_dep", "likelihood"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "loc": { "type": "integer", "minimum": 0 },
+          "files": { "type": "integer", "minimum": 0 },
+          "has_tests": { "type": "boolean" },
+          "complexity": { "type": "integer", "minimum": 0 },
+          "new_code_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+          "external_dep": { "type": "boolean" },
+          "likelihood": { "type": "integer", "minimum": 1, "maximum": 5 }
+        }
+      }
+    },
+    "agent_docs": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

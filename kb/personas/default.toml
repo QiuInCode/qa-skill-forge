@@ -1,0 +1,33 @@
+# qa-skill-forge KB — Personas for Simulation & Exploratory Testing (DESIGN.md §8.1 & §13.1)
+
+[[persona]]
+id = "newbie"
+label = "新手玩家 / 首次访问用户"
+skill_noise = 0.35
+goal = "按引导完成首局或首次核心任务，不查外部文档"
+strategy = "prefer_obvious_cta_and_default_path"
+checks = ["onboarding_clarity", "empty_state_exit", "error_recovery"]
+
+[[persona]]
+id = "normal"
+label = "常规用户 / 中核玩家"
+skill_noise = 0.15
+goal = "按常规节奏推进主流程与日常循环"
+strategy = "greedy_with_noise"
+checks = ["core_loop_pacing", "progression_curve", "save_resume"]
+
+[[persona]]
+id = "heavy"
+label = "重度用户 / 长期存档玩家"
+skill_noise = 0.05
+goal = "高频连续操作、长局养成、解锁后期全部内容"
+strategy = "optimal_throughput"
+checks = ["economy_inflation", "late_game_content", "long_run_memory"]
+
+[[persona]]
+id = "breaker"
+label = "边界破坏者（对抗探索）"
+skill_noise = 0.0
+goal = "刻意触发重复提交、非法状态迁移、并发/断网、越界输入与套利循环"
+strategy = "adversarial_edge_cases"
+checks = ["idempotency", "illegal_transitions", "negative_zero_max_bounds", "save_corruption"]

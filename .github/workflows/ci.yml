@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests & clean-clone dry-run
+        env:
+          PYTHONPATH: src
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate KB TOML files & schemas
+        env:
+          PYTHONPATH: src
+        run: python3 -m qsf doctor
+      - name: Verify self-contained meta-skill & lint
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 tools/sync_skill.py
+          python3 skills/qa-skill-forge/scripts/qsf.py doctor
+          python3 -m qsf lint skills/qa-skill-forge --spec-only

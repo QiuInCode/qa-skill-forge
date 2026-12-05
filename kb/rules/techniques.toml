@@ -1,0 +1,80 @@
+# qa-skill-forge KB v0 — Technique Selection Rules (DESIGN.md §8.2)
+
+[[rule]]
+id = "T-EP-BVA-001"
+technique = "ep_bva"
+for_each = "data_domains"
+when = [{ path = "field", op = "exists", value = true }]
+depth_by_risk = { smoke = "basic", standard = "valid_invalid+2pt_bva", deep = "valid_invalid+3pt_bva" }
+oracle = "O2"
+produces = "data"
+rationale = "带输入域的字段用等价类与边界值防 off-by-one 与非法值漏检"
+
+[[rule]]
+id = "T-DT-001"
+technique = "decision_table"
+for_each = "business_rules"
+when = [{ path = "conditions", op = "len_gte", value = 3 }]
+depth_by_risk = { smoke = "basic", standard = "all_columns", deep = "all_columns+conflict_check" }
+oracle = "O2"
+produces = "rule"
+rationale = "≥3 个条件的业务规则用决策表保证组合完备与冲突检出"
+
+[[rule]]
+id = "T-ST-001"
+technique = "state_transition"
+for_each = "state_machines"
+when = [{ path = "transitions", op = "len_gte", value = 1 }]
+depth_by_risk = { smoke = "states_only", standard = "0-switch+illegal", deep = "1-switch+illegal" }
+oracle = "O2"
+produces = "transition"
+rationale = "生命周期对象必须覆盖全部稳定迁移 ID 与非法事件"
+
+[[rule]]
+id = "T-PBT-001"
+technique = "property_based"
+for_each = "invariants"
+when = [{ path = "kind", op = "in", value = ["conservation", "bound", "roundtrip", "idempotent", "monotonic"] }]
+depth_by_risk = { smoke = "100_cases", standard = "1000_cases", deep = "10000_cases+shrink" }
+oracle = "O3"
+produces = "invariant"
+rationale = "守恒、上下界、存档往返、幂等与单调不变量最适合属性测试"
+
+[[rule]]
+id = "T-MT-001"
+technique = "metamorphic"
+for_each = "features"
+when = [{ path = "user_value", op = "in", value = ["high", "med"] }]
+depth_by_risk = { smoke = "basic", standard = "1_relation", deep = "multi_relation" }
+oracle = "O4"
+produces = "requirement"
+rationale = "缺少显式精确解的排序、推荐、生成或数值系统优先采用蜕变关系"
+
+[[rule]]
+id = "T-GAME-001"
+technique = "gameplay_sim"
+when = [{ path = "game_model.rules_engine.headless", op = "eq", value = true }]
+prefer = "game_model.existing_sim"
+depth_by_risk = { smoke = "basic", standard = "solver+persona_sim", deep = "solver+multi_persona_wilson" }
+oracle = "O3"
+produces = "game_check"
+rationale = "游戏平衡与可解性必须靠确定性求解与模拟统计，不靠 LLM 评价（ADR-09）"
+
+[[rule]]
+id = "T-UX-001"
+technique = "ux_walkthrough"
+when = [{ path = "ui_model.screens", op = "exists", value = true }]
+depth_by_risk = { smoke = "a11y_smoke", standard = "applicable_states+a11y+walkthrough", deep = "applicable_states+a11y+walkthrough+heuristics" }
+oracle = "O7"
+produces = "ux_check"
+rationale = "UI 项目结合自动化无障碍/布局检查与新手认知走查"
+
+[[rule]]
+id = "T-EXP-001"
+technique = "exploratory"
+for_each = "risks"
+when = [{ path = "tier", op = "in", value = ["P0", "P1"] }]
+depth_by_risk = { smoke = "basic", standard = "1_charter_20m", deep = "multi_persona_charters" }
+oracle = "O2"
+produces = "risk"
+rationale = "P0/P1 高中风险区域配备限时探索式测试 charter 补充脚本盲区"

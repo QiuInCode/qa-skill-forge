@@ -1,0 +1,55 @@
+# qa-skill-forge KB v0 — UX Checklist (DESIGN.md §13.2)
+
+[[check]]
+id = "UX-STATE-APPLICABLE"
+group = "page"
+level = "A"
+statement = "页面在所有实际适用的状态（loading/empty/error/populated/offline）下均正常渲染且提供明确出路（重试或返回）"
+method = "driver: 构造适用状态并检查布局与可交互出路"
+evidence = ["screenshot", "a11y_tree|state_dump"]
+severity_default = "S3"
+
+[[check]]
+id = "UX-SAFE-AREA"
+group = "page"
+level = "A"
+statement = "安全区、刘海、底部手势条与窄屏下无按钮被遮挡、截断或溢出"
+method = "driver: 窄屏/移动端视口截图与盒模型边界检查"
+evidence = ["screenshot"]
+severity_default = "S2"
+
+[[check]]
+id = "UX-I18N-OVERFLOW"
+group = "page"
+level = "A"
+statement = "最长语言与窄屏下无文本溢出、硬编码或缺失 i18n key"
+method = "driver: 切换语言检查 DOM 截断与缺失占位符"
+evidence = ["screenshot", "console_log"]
+severity_default = "S2"
+
+[[check]]
+id = "UX-FEEDBACK-LATENCY"
+group = "journey"
+level = "A"
+statement = "关键操作在约 100ms 内提供可见反馈，超过 1s 的操作显示进度指示"
+method = "driver: 记录操作发出至首个视觉变化的时间差"
+evidence = ["run_trace"]
+severity_default = "S3"
+
+[[check]]
+id = "UX-COGNITIVE-WALKTHROUGH"
+group = "journey"
+level = "J"
+statement = "以新手 persona 完成关键旅程，每步满足认知走查四问（意图/可见控件/关联性/操作进展反馈）"
+method = "agent: 分步截图并逐问二元判定（疑似问题二次复核）"
+evidence = ["screenshot", "judge_log"]
+severity_default = "S2"
+
+[[check]]
+id = "UX-ERROR-RECOVERY"
+group = "journey"
+level = "J"
+statement = "错误提示使用用户语言说明原因并给出可执行的恢复操作，破坏性操作需二次确认或可撤销"
+method = "agent: 错误注入与防错走查"
+evidence = ["screenshot", "judge_log"]
+severity_default = "S2"

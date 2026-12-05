@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsf/plan@1",
+  "title": "QSF Test Plan",
+  "type": "object",
+  "required": ["schema", "layers", "technique_assignments", "universe", "charters", "gates", "testability_gaps"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qsf/plan@1" },
+    "layers": { "type": "object" },
+    "technique_assignments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "rule", "technique", "targets", "depth", "oracle", "rationale"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^TA-[0-9]{3}$" },
+          "rule": { "type": "string", "minLength": 1 },
+          "technique": { "type": "string", "minLength": 1 },
+          "targets": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "depth": { "enum": ["deep", "standard", "smoke"] },
+          "oracle": { "type": "string", "pattern": "^OR-[0-9]{3}$" },
+          "rationale": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "universe": {
+      "type": "object",
+      "required": ["dimensions"],
+      "properties": {
+        "dimensions": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
+    "charters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "mission", "risk_refs", "timebox_min", "persona"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^CH-[0-9]{3}$" },
+          "mission": { "type": "string", "minLength": 1 },
+          "risk_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^R-[0-9]{3}$" } },
+          "timebox_min": { "type": "integer", "minimum": 5, "maximum": 120 },
+          "persona": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["quick", "release"],
+      "additionalProperties": false,
+      "properties": {
+        "quick": {
+          "type": "object",
+          "required": ["commands", "min_cov"],
+          "properties": {
+            "commands": { "type": "array", "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "fallback_commands": { "type": "array", "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "non_test_globs": { "type": "array", "items": { "type": "string" } },
+            "require_all_p0_verified": { "type": "boolean" },
+            "min_cov": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } }
+          }
+        },
+        "release": {
+          "type": "object",
+          "required": ["commands", "require_all_p0_verified", "min_cov", "max_residual_risk"],
+          "properties": {
+            "commands": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^cmd-[0-9]{2,3}$" } },
+            "require_all_p0_verified": { "const": true },
+            "min_cov": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
+            "max_residual_risk": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "testability_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "gap", "impact", "suggestion", "effort"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^TG-[0-9]{3}$" },
+          "gap": { "type": "string", "minLength": 1 },
+          "impact": { "type": "string", "minLength": 1 },
+          "suggestion": { "type": "string", "minLength": 1 },
+          "effort": { "enum": ["S", "M", "L"] }
+        }
+      }
+    }
+  }
+}
