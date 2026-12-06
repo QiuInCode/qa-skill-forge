@@ -30,33 +30,74 @@ __rt_version__ = "0.1.0"
 _LINE_RANGE_RE = re.compile(r"^(.+)#L(\d+)(?:-L(\d+))?$")
 _ENV_PREFIX_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)\s+(.*)$")
 _NPM_RUN_RE = re.compile(r"^(?:npm|pnpm|yarn)\s+(?:run\s+)?([A-Za-z0-9_:-]+)(?:\s+--\s+(.*))?$")
+_MAKE_RE = re.compile(r"^make\s+([A-Za-z0-9_.-]+)$")
 _STRONG_LEVELS = frozenset({"O2", "O3", "O4", "O5"})
 _IGNORED_PARTS = frozenset({".git", "node_modules", ".qsf", "__pycache__", ".venv"})
 
-_SAFE_ENV_KEYS = frozenset({
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",
-    "LANG", "LC_ALL", "LC_CTYPE", "TERM", "CI", "NODE_ENV", "PYTHONPATH",
-    "VIRTUAL_ENV", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR",
+SAFE_ENV_ALLOWLIST = frozenset({
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "CI",
+    "NODE_ENV",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "JAVA_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "DEVELOPER_DIR",
+    "XDG_CACHE_HOME",
 })
+_SAFE_ENV_KEYS = SAFE_ENV_ALLOWLIST
 
-_DESTRUCTIVE_RE = (
-    re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r|\brm\s+-rf\b"),
-    re.compile(r"\bgit\s+(?:clean|reset\s+--hard|push|tag)\b"),
-    re.compile(r"\b(?:simctl\s+erase|adb\s+(?:-s\s+\S+\s+)?uninstall|pm\s+clear)\b"),
-    re.compile(r"\b(?:drop\s+database|drop\s+table|db:reset|db:drop)\b", re.I),
-    re.compile(r"\b(?:npm|yarn|pnpm)\s+publish\b|\bfastlane\s+deliver\b|\bgh\s+release\s+create\b"),
+# Canonical rule specs: mirrored identically from `qsf/safety.py` (verified by tools/sync_skill.py & tests)
+DESTRUCTIVE_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("rm -rf", r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r|\brm\s+-rf\b", False),
+    ("git clean", r"\bgit\s+clean\b", False),
+    ("git reset --hard", r"\bgit\s+reset\s+--hard\b", False),
+    ("git push", r"\bgit\s+push\b", False),
+    ("git tag", r"\bgit\s+tag\b", False),
+    ("simctl erase", r"\bsimctl\s+erase\b", False),
+    ("adb uninstall", r"\badb\s+(?:-s\s+\S+\s+)?uninstall\b", False),
+    ("pm clear", r"\bpm\s+clear\b", False),
+    ("db drop/reset", r"\b(?:drop\s+database|drop\s+table|db:reset|db:drop|prisma\s+migrate\s+reset)\b", True),
+    ("deploy/publish/release", r"\b(?:npm|yarn|pnpm)\s+publish\b|\bfastlane\s+deliver\b|\btwine\s+upload\b|\bgh\s+release\s+create\b|\bterraform\s+destroy\b|\bvercel\s+--prod\b", False),
+    ("prod url mutation", r"\bcurl\b.*(?<!\S)(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--data(?:-[a-z]+)?)(?=\s|=).*https?://(?!localhost|127\.0\.0\.1)", True),
 )
-_SIDE_EFFECT_RE = (
-    re.compile(r"\bcap\s+(?:sync|copy|add|update)\b"),
-    re.compile(r"\b(?:npm|yarn|pnpm)\s+(?:install|ci|add|remove)\b|\bpip3?\s+install\b"),
-    re.compile(r"\b(?:devicectl\s+device\s+install|adb\s+(?:-s\s+\S+\s+)?install)\b"),
+
+SIDE_EFFECT_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("cap sync/native", r"\bcap\s+(?:sync|copy|add|update)\b", False),
+    ("package install", r"\b(?:npm|yarn|pnpm)\s+(?:install|ci|add|remove|update)\b|\bpip3?\s+install\b|\bbrew\s+install\b", False),
+    ("device install", r"\bdevicectl\s+device\s+install\b|\badb\s+(?:-s\s+\S+\s+)?install\b|\bgradlew\s+.*install\w*\b", False),
+    ("dev server", r"\b(?:vite(?!\s+build\b)|next\s+dev|webpack-dev-server|npm\s+run\s+(?:dev|start|serve|preview)|python3?\s+-m\s+http\.server)\b", False),
+    ("apk/xcode archive", r"\b(?:npm|yarn|pnpm)\s+run\s+(?:apk|playtest|ios|android)\b|\bxcodebuild\s+archive\b|\bgradlew\s+.*assemble\w*\b", False),
+    ("git write", r"\bgit\s+(?:commit|checkout|merge|rebase|stash|add)\b", False),
+    ("codegen/format write", r"\b(?:prettier\b.*--write|eslint\b.*--fix|ruff\s+check\b.*--fix|black\s+(?!.*--check))\b", False),
 )
-_SAFE_CMD_RE = (
-    re.compile(r"^(?:npx\s+)?(?:vitest|jest|tsc|eslint|tsx|node|playwright|vite\s+build)\b"),
-    re.compile(r"^(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest|py_compile|qsf|mypy|ruff)|pytest|mypy|ruff\s+check)\b"),
-    re.compile(r"^(?:swift\s+(?:test|build)|(?:\./)?gradlew\s+(?:test\w*|check)|godot\b.*--headless|cargo\s+test|go\s+test)\b"),
-    re.compile(r"^(?:echo|true|false|pwd|ls|cat|git\s+(?:status|diff|log|rev-parse|ls-files))\b"),
+
+SAFE_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("node test/lint/typecheck/build", r"^(?:npx\s+)?(?:vitest|jest|tsc|eslint|prettier\s+--check|tsx|node|playwright|mocha|ava|tap|biome|vite\s+build)\b", False),
+    ("python test/lint/check", r"^(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest|py_compile|qsf|mypy|ruff|flake8)|pytest|mypy|ruff\s+check|flake8|black\s+--check)\b", False),
+    ("swift test/build", r"^swift\s+(?:test|build|package\s+(?:dump-package|describe))\b", False),
+    ("xcodebuild test", r"^xcodebuild\b.*\b(?:test|build-for-testing|-list)\b", False),
+    ("gradle test/check", r"^(?:\./)?gradlew\s+(?:test\w*|check|lint\w*|compile\w*|tasks)\b", False),
+    ("godot headless", r"^godot\b.*--headless\b", False),
+    ("cargo/go test", r"^(?:cargo|go)\s+(?:test|check|vet|build|clippy)\b", False),
+    ("readonly shell", r"^(?:echo|true|false|pwd|ls|cat|head|tail|wc|grep|rg|git\s+(?:status|diff|log|rev-parse|ls-files))\b", False),
 )
+
+_DESTRUCTIVE_RE = tuple(re.compile(pat, re.I if icase else 0) for _, pat, icase in DESTRUCTIVE_RULE_SPECS)
+_SIDE_EFFECT_RE = tuple(re.compile(pat, re.I if icase else 0) for _, pat, icase in SIDE_EFFECT_RULE_SPECS)
+_SAFE_CMD_RE = tuple(re.compile(pat, re.I if icase else 0) for _, pat, icase in SAFE_RULE_SPECS)
 
 
 # ---------------------------------------------------------------------------
@@ -165,8 +206,9 @@ def compute_files_sha256(repo_root: Path, rel_paths: Sequence[str]) -> str:
 def expand_repo_globs(repo_root: Path, patterns: Sequence[str]) -> List[str]:
     expanded = set()
     for pat in patterns:
-        if any(ch in pat for ch in ("*", "?", "[")):
-            for match in repo_root.glob(pat):
+        eff_pat = f"{pat}/*" if pat.endswith("/**") else pat
+        if any(ch in eff_pat for ch in ("*", "?", "[")):
+            for match in repo_root.glob(eff_pat):
                 if not match.is_file():
                     continue
                 rel = match.relative_to(repo_root)
@@ -251,11 +293,37 @@ def _split_segments(cmd: str) -> List[str]:
     return segs
 
 
-def classify_command(raw_cmd: str, repo_root: Path, cwd: str = ".") -> Tuple[str, List[str]]:
-    _, core = _split_env(raw_cmd)
+def _load_makefile_targets(work: Path) -> Dict[str, List[str]]:
+    mf = work / "Makefile"
+    if not mf.is_file():
+        return {}
+    targets: Dict[str, List[str]] = {}
+    cur: Optional[str] = None
+    for line in mf.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("\t") and cur:
+            r = line.strip().lstrip("@-")
+            if r:
+                targets[cur].append(r)
+        elif ":" in line and not line.startswith(("#", " ")):
+            nm = line.split(":", 1)[0].strip()
+            cur = nm if (nm and " " not in nm and not nm.startswith(".")) else None
+            if cur:
+                targets.setdefault(cur, [])
+        elif not line.strip():
+            cur = None
+    return targets
+
+
+def analyze_command_rt(raw_cmd: str, repo_root: Path, cwd: str = ".", extra_env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    pref_env, core = _split_env(raw_cmd)
+    merged_env = dict(pref_env)
+    if extra_env:
+        merged_env.update(extra_env)
     work = (repo_root / cwd).resolve()
     pkg = read_json(work / "package.json", {})
-    scripts = pkg.get("scripts", {}) if isinstance(pkg, dict) else {}
+    raw_scripts = pkg.get("scripts", {}) if isinstance(pkg, dict) else {}
+    scripts = {str(k): str(v) for k, v in raw_scripts.items()} if isinstance(raw_scripts, dict) else {}
+    make_targets = _load_makefile_targets(work)
 
     def expand(seg: str, depth: int) -> Tuple[List[str], bool]:
         if depth > 3:
@@ -264,8 +332,7 @@ def classify_command(raw_cmd: str, repo_root: Path, cwd: str = ".") -> Tuple[str
         m = _NPM_RUN_RE.match(c)
         if m and m.group(1) in scripts:
             name = m.group(1)
-            out: List[str] = []
-            exc = False
+            out, exc = [], False
             for h in ("pre" + name, name, "post" + name):
                 if h in scripts:
                     for sub in _split_segments(str(scripts[h])):
@@ -273,10 +340,18 @@ def classify_command(raw_cmd: str, repo_root: Path, cwd: str = ".") -> Tuple[str
                         out.extend(s_exp)
                         exc = exc or s_exc
             return out, exc
+        mm = _MAKE_RE.match(c)
+        if mm and mm.group(1) in make_targets:
+            out, exc = [], False
+            for r in make_targets[mm.group(1)]:
+                for sub in _split_segments(r):
+                    s_exp, s_exc = expand(sub, depth + 1)
+                    out.extend(s_exp)
+                    exc = exc or s_exc
+            return out, exc
         return [seg], False
 
-    expanded: List[str] = []
-    exceeded = False
+    expanded, exceeded = [], False
     for s in _split_segments(core):
         e, x = expand(s, 0)
         expanded.extend(e)
@@ -298,7 +373,90 @@ def classify_command(raw_cmd: str, repo_root: Path, cwd: str = ".") -> Tuple[str
             lvl = "unknown"
         if order[lvl] > order[worst]:
             worst = lvl
-    return worst, expanded
+
+    exp_text = " && ".join(expanded) if expanded else core
+    sig_payload = json.dumps({"cwd": cwd, "env_vars": dict(sorted(merged_env.items())), "cmd": core.strip()}, sort_keys=True, ensure_ascii=False)
+    return {
+        "raw_cmd": core, "cwd": cwd, "env_vars": merged_env, "level": worst,
+        "expanded": expanded, "expanded_text": exp_text,
+        "cmd_signature_sha256": sha256_text(sig_payload),
+        "expanded_script_sha256": sha256_text(exp_text),
+    }
+
+
+def classify_command(raw_cmd: str, repo_root: Path, cwd: str = ".") -> Tuple[str, List[str]]:
+    a = analyze_command_rt(raw_cmd, repo_root, cwd=cwd)
+    return a["level"], a["expanded"]
+
+
+def _host_trust_path() -> Path:
+    if os.environ.get("QSF_HOME"):
+        return Path(os.environ["QSF_HOME"]).expanduser().resolve() / "trust.json"
+    if os.environ.get("XDG_CONFIG_HOME"):
+        return (Path(os.environ["XDG_CONFIG_HOME"]).expanduser() / "qsf" / "trust.json").resolve()
+    return (Path.home() / ".config" / "qsf" / "trust.json").resolve()
+
+
+def _is_trusted_rt(repo_root: Path, analysis: Dict[str, Any]) -> bool:
+    data = read_json(_host_trust_path(), {}) or {}
+    real_repo = str(repo_root.resolve())
+    for e in data.get("entries", []):
+        if e.get("repo_realpath") == real_repo and e.get("cmd_signature_sha256") == analysis["cmd_signature_sha256"] and e.get("expanded_script_sha256") == analysis["expanded_script_sha256"]:
+            return True
+    return False
+
+
+def _grant_trust_rt(repo_root: Path, analysis: Dict[str, Any]) -> None:
+    if analysis["level"] == "destructive":
+        return
+    tpath = _host_trust_path()
+    data = read_json(tpath, {"schema": "qsf/trust@1", "entries": []}) or {"schema": "qsf/trust@1", "entries": []}
+    if not _is_trusted_rt(repo_root, analysis):
+        data.setdefault("entries", []).append({
+            "repo_realpath": str(repo_root.resolve()), "cmd": analysis["raw_cmd"], "cwd": analysis["cwd"],
+            "env_vars": analysis["env_vars"], "level": analysis["level"],
+            "cmd_signature_sha256": analysis["cmd_signature_sha256"],
+            "expanded_script_sha256": analysis["expanded_script_sha256"],
+            "granted_by": "qsf_rt_authorize", "granted_at": now_iso(),
+        })
+        write_json(tpath, data)
+
+
+def _prepare_worktree_rt(repo_root: Path, snap: Dict[str, Any]) -> Tuple[Optional[Path], Optional[str]]:
+    wt_parent = Path(tempfile.mkdtemp(prefix="qsf-rt-wt-"))
+    wt_dir = wt_parent / f"{repo_root.name}-qsf"
+    try:
+        subprocess.check_call(["git", "worktree", "add", "--detach", str(wt_dir), snap["commit"]], cwd=str(repo_root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if snap.get("dirty"):
+            diff_b = subprocess.check_output(["git", "diff", "HEAD"], cwd=str(repo_root))
+            if diff_b:
+                p = subprocess.run(["git", "apply", "--whitespace=nowarn"], input=diff_b, cwd=str(wt_dir), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if p.returncode != 0:
+                    _cleanup_worktree_rt(repo_root, wt_dir, wt_parent)
+                    return None, "failed to sync dirty diff to worktree"
+            for rel in subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], cwd=str(repo_root), text=True).splitlines():
+                rel = rel.strip()
+                if rel and not rel.startswith(".qsf/") and (repo_root / rel).is_file():
+                    dst = wt_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(repo_root / rel, dst)
+        if not snapshots_equal(capture_source_snapshot(wt_dir), snap):
+            _cleanup_worktree_rt(repo_root, wt_dir, wt_parent)
+            return None, "worktree snapshot mismatch"
+        return wt_dir, None
+    except Exception as exc:
+        _cleanup_worktree_rt(repo_root, wt_dir, wt_parent)
+        return None, str(exc)
+
+
+def _cleanup_worktree_rt(repo_root: Path, wt_dir: Path, wt_parent: Optional[Path] = None) -> None:
+    try:
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt_dir)], cwd=str(repo_root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+    tgt = wt_parent or wt_dir.parent
+    if tgt.exists() and str(tgt).startswith(tempfile.gettempdir()):
+        shutil.rmtree(tgt, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -324,13 +482,50 @@ def base_c_for_oracle(level: str, oracle_source: str, calibrated: bool = False) 
     return c
 
 
-def score_single_binding(
-    oracle: Dict[str, Any],
-    binding: Dict[str, Any],
-    result: Dict[str, Any],
-    current_snapshot: Dict[str, Any],
-    repo_root: Path,
-) -> Dict[str, Any]:
+def _match_run_case_rt(cases: Sequence[Dict[str, Any]], test_file: Optional[str], test_name_pattern: Optional[str]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Match target case strictly: exact full ID first; legacy bare method name ONLY when uniquely matched."""
+    if not test_file or not test_name_pattern:
+        return None, "target_case_not_in_run"
+    exact = [c for c in cases if c.get("test_file") == test_file and c.get("test_name") == test_name_pattern]
+    if len(exact) == 1:
+        return exact[0], "ok"
+    if len(exact) > 1:
+        return None, "ambiguous_target_case"
+    if "::" not in test_name_pattern:
+        suffix = f"::{test_name_pattern}"
+        legacy = [c for c in cases if c.get("test_file") == test_file and str(c.get("test_name", "")).endswith(suffix)]
+        if len(legacy) == 1:
+            return legacy[0], "ok"
+        if len(legacy) > 1:
+            return None, "ambiguous_target_case"
+    return None, "target_case_not_in_run"
+
+
+def _verify_run_evidence(repo_root: Path, run_id: Optional[str], current_snapshot: Dict[str, Any], *, test_file: Optional[str] = None, test_name: Optional[str] = None, cmd_id: Optional[str] = None, env_vars: Optional[Dict[str, str]] = None, mode: str = "dedicated_case", expected_receipt: Optional[str] = None) -> Tuple[bool, str]:
+    if not run_id:
+        return False, "missing_run_record"
+    rpath = repo_root / ".qsf" / run_id / "run.json"
+    rec = read_json(rpath)
+    if not isinstance(rec, dict) or rec.get("run_id") != run_id:
+        return False, "missing_run_record"
+    if not snapshots_equal(rec.get("source_snapshot"), current_snapshot):
+        return False, "run_snapshot_mismatch"
+    if cmd_id and rec.get("cmd_id") != cmd_id:
+        return False, "run_cmd_mismatch"
+    if env_vars is not None and (rec.get("env_vars") or {}) != env_vars:
+        return False, "run_env_mismatch"
+    matched, match_reason = _match_run_case_rt(rec.get("cases", []), test_file, test_name)
+    if matched is None:
+        return False, match_reason
+    if matched.get("status") != "pass":
+        return False, "target_case_not_pass"
+    if mode == "assertion_trace":
+        if not expected_receipt or expected_receipt not in (matched.get("assertion_receipts") or []):
+            return False, "unverified_assertion"
+    return True, "ok"
+
+
+def score_single_binding(oracle: Dict[str, Any], binding: Dict[str, Any], result: Dict[str, Any], current_snapshot: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     rstat = result.get("run_status", "not_run")
     if rstat != "pass":
         return {"c": 0.0, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "stale_reason": "run_" + rstat, "snapshot_match": False}
@@ -353,10 +548,19 @@ def score_single_binding(
         return {"c": 0.3, "strong_verified": False, "expectation_stale": False, "binding_stale": True, "stale_reason": "test_modified", "snapshot_match": snap_ok and env_ok}
 
     mode = binding.get("mode", "dedicated_case")
-    if mode == "assertion_trace" and not result.get("has_assertion_receipt"):
-        return {"c": 0.3, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "stale_reason": "unverified_assertion", "snapshot_match": snap_ok and env_ok}
     if mode == "suite_only":
         return {"c": 0.3, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "stale_reason": "suite_only", "snapshot_match": snap_ok and env_ok}
+
+    # Verify actual run.json record on disk (prevents forged ledger marks & proves target case + receipt)
+    exp_rcpt = f"QSF_ASSERT_PASS:{binding['uid']}:{binding['assertion_ref']}" if mode == "assertion_trace" else None
+    ev_ok, ev_reason = _verify_run_evidence(
+        repo_root, result.get("run_id"), current_snapshot,
+        test_file=binding.get("test_file"), test_name=binding.get("test_name_pattern"),
+        cmd_id=binding.get("cmd_id"), env_vars=(binding.get("env_vars") or {}),
+        mode=mode, expected_receipt=exp_rcpt,
+    )
+    if not ev_ok:
+        return {"c": 0.3, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "stale_reason": ev_reason, "snapshot_match": False}
 
     c = base_c_for_oracle(oracle["level"], oracle["oracle_source"], calibrated=bool(oracle.get("calibrated", False)))
     if not (snap_ok and env_ok):
@@ -366,57 +570,37 @@ def score_single_binding(
     return {"c": c, "strong_verified": is_strong, "expectation_stale": False, "binding_stale": False, "stale_reason": None, "snapshot_match": True}
 
 
-def evaluate_uid(
-    uid: str,
-    bindings: Sequence[Dict[str, Any]],
-    ledger_item: Optional[Dict[str, Any]],
-    policy: Dict[str, Any],
-    current_snapshot: Dict[str, Any],
-    repo_root: Path,
-) -> Dict[str, Any]:
+def evaluate_uid(uid: str, bindings: Sequence[Dict[str, Any]], ledger_item: Optional[Dict[str, Any]], policy: Dict[str, Any], current_snapshot: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     if not bindings:
         if ledger_item:
-            # Manual `ledger mark` or suite_only entry
-            c_val = float(ledger_item.get("c", 0.0))
-            if ledger_item.get("suite_only_pass"):
-                c_val = min(c_val or 0.3, 0.3)
-            # Check manual binding_results if present (e.g. ledger mark)
+            c_val = min(float(ledger_item.get("c", 0.0)) or 0.3, 0.3) if ledger_item.get("suite_only_pass") else float(ledger_item.get("c", 0.0))
             brs = ledger_item.get("binding_results", {})
-            if brs:
-                or_ref = ledger_item.get("oracle_ref")
-                oracle = policy.get("oracles", {}).get(or_ref) if or_ref else None
-                if oracle:
-                    cs = []
-                    strongs = []
-                    any_es = False
-                    all_ok = True
-                    for bres in brs.values():
-                        snap_ok = snapshots_equal(bres.get("source_snapshot"), current_snapshot)
-                        if bres.get("run_status") != "pass":
-                            cs.append(0.0)
-                            strongs.append(False)
+            or_ref = ledger_item.get("oracle_ref")
+            oracle = policy.get("oracles", {}).get(or_ref) if (brs and or_ref) else None
+            if oracle:
+                cs, any_es, all_ok = [], False, True
+                for bres in brs.values():
+                    snap_ok = snapshots_equal(bres.get("source_snapshot"), current_snapshot)
+                    if bres.get("run_status") != "pass":
+                        cs.append(0.0); all_ok = False; continue
+                    exp_deps = oracle.get("expectation_deps", [])
+                    es = bool(exp_deps) and compute_files_sha256(repo_root, exp_deps) != oracle.get("expectation_deps_sha")
+                    any_es = any_es or es
+                    # Strong O2-O5 unbound items require verified real run.json AND NEVER earn strong_verified without a verified binding!
+                    if oracle["level"] in _STRONG_LEVELS:
+                        tc = str(bres.get("test_case", ""))
+                        tf, tn = tc.split("::", 1) if "::" in tc else ("", "")
+                        ev_ok, _ = _verify_run_evidence(repo_root, bres.get("run_id"), current_snapshot, test_file=tf, test_name=tn, mode=bres.get("mode", "dedicated_case"))
+                        bc = min(base_c_for_oracle(oracle["level"], oracle["oracle_source"], bool(oracle.get("calibrated"))), 0.7) if (ev_ok and snap_ok and not es and bres.get("mode") != "suite_only") else 0.3
+                        if not ev_ok or not snap_ok or es:
                             all_ok = False
-                            continue
-                        exp_deps = oracle.get("expectation_deps", [])
-                        es = bool(exp_deps) and compute_files_sha256(repo_root, exp_deps) != oracle.get("expectation_deps_sha")
-                        any_es = any_es or es
-                        bc = 0.3 if (es or not snap_ok) else base_c_for_oracle(oracle["level"], oracle["oracle_source"], bool(oracle.get("calibrated")))
-                        if bres.get("mode") == "suite_only":
-                            bc = min(bc, 0.3)
-                        cs.append(bc)
-                        strongs.append(bc >= 1.0 and oracle["level"] in _STRONG_LEVELS and oracle["oracle_source"] == "intent" and snap_ok and not es)
+                    else:
+                        bc = 0.3 if (es or not snap_ok or bres.get("mode") == "suite_only") else base_c_for_oracle(oracle["level"], oracle["oracle_source"], bool(oracle.get("calibrated")))
                         if not snap_ok or es:
                             all_ok = False
-                    return {
-                        "uid": uid,
-                        "c": min(cs) if cs else 0.0,
-                        "strong_verified": bool(strongs) and all(strongs),
-                        "expectation_stale": any_es,
-                        "binding_stale": False,
-                        "all_required_pass": all_ok,
-                        "binding_details": {},
-                    }
-            return {"uid": uid, "c": c_val, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "all_required_pass": False, "binding_details": {}}
+                    cs.append(bc)
+                return {"uid": uid, "c": min(cs) if cs else 0.0, "strong_verified": False, "expectation_stale": any_es, "binding_stale": False, "all_required_pass": all_ok, "binding_details": {}}
+            return {"uid": uid, "c": min(c_val, 0.3), "strong_verified": False, "expectation_stale": False, "binding_stale": False, "all_required_pass": False, "binding_details": {}}
         return {"uid": uid, "c": 0.0, "strong_verified": False, "expectation_stale": False, "binding_stale": False, "all_required_pass": False, "binding_details": {}}
 
     raw_res = (ledger_item or {}).get("binding_results", {})
@@ -665,22 +849,162 @@ def _load_latest_cmd_runs(repo_root: Path) -> Dict[str, Dict[str, Any]]:
     return latest
 
 
+def _unittest_qual_to_file_and_case(qual: str, method_name: str) -> Tuple[str, str]:
+    """Return `(test_file, full_case_id)` preserving `Class::method` from unittest qualified names."""
+    parts = [p for p in qual.split(".") if p]
+    cls_name: Optional[str] = None
+    if len(parts) >= 3 and parts[-1] == method_name:
+        mod_parts = parts[:-2]
+        cls_name = parts[-2]
+    elif len(parts) >= 2:
+        mod_parts = parts[:-1]
+        cls_name = parts[-1] if parts[-1] != method_name else None
+    else:
+        mod_parts = []
+        cls_name = parts[0] if (parts and parts[0] != method_name) else None
+
+    if not mod_parts:
+        tf = "tests/unknown.py"
+    elif mod_parts[0] == "tests":
+        tf = "/".join(mod_parts) + ".py"
+    else:
+        tf = "tests/" + "/".join(mod_parts) + ".py"
+
+    full_case = f"{cls_name}::{method_name}" if cls_name else method_name
+    return tf, full_case
+
+
+def _unittest_status(raw: str) -> str:
+    if raw == "ok":
+        return "pass"
+    if raw.startswith("skipped"):
+        return "skip"
+    if raw == "ERROR":
+        return "error"
+    return "fail"
+
+
 def _parse_runner_cases(output: str) -> List[Dict[str, Any]]:
+    """Parse test cases preserving full framework identifiers (`Class::method`) with explicit case-qualified receipt attribution ONLY.
+
+    Unqualified receipts (lacking `@<test_file>::<case_id>`) or ambiguous bare-method receipts matching
+    multiple cases in the same file are NEVER attached and cleanly downgrade `assertion_trace` evidence.
+    """
     cases: List[Dict[str, Any]] = []
-    receipts = re.findall(r"(QSF_ASSERT_PASS:[^\s]+)", output)
-    for m in re.finditer(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$", output, re.M):
-        st = "pass" if m.group(3) == "ok" else ("skip" if m.group(3).startswith("skipped") else ("error" if m.group(3) == "ERROR" else "fail"))
-        mod = m.group(2).split(".")[0]
-        tf = "tests/" + mod + ".py" if not mod.startswith("tests") else mod.replace(".", "/") + ".py"
-        cases.append({"test_file": tf, "test_name": m.group(1), "status": st})
-    for m in re.finditer(r"^([^\s:]+\.py)::([^\s]+)\s+(PASSED|FAILED|SKIPPED|ERROR)\b", output, re.M):
-        st_map = {"PASSED": "pass", "FAILED": "fail", "SKIPPED": "skip", "ERROR": "error"}
-        cases.append({"test_file": m.group(1), "test_name": m.group(2).split("::")[-1], "status": st_map[m.group(3)]})
-    for m in re.finditer(r"^\s*([✓✔×✕])\s+([^\s]+\.(?:test|spec)\.[tj]sx?)\s*[>›]\s*(.+?)(?:\s+\d+ms)?$", output, re.M):
-        cases.append({"test_file": m.group(2), "test_name": m.group(3).strip(), "status": "pass" if m.group(1) in ("✓", "✔") else "fail"})
-    if receipts and cases:
-        for c in cases:
-            c["assertion_receipts"] = list(receipts)
+    explicit_receipts: List[Tuple[str, str, str]] = []
+    rcpt_re = re.compile(r"(QSF_ASSERT_PASS:[^\s@]+)(?:@([^\s:]+)::([^\s]+))?")
+    u_full_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$")
+    u_start_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.(?:\s+(.*))?$")
+    u_doc_head_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s*$")
+    u_status_re = re.compile(r"^(?:.*\s+\.\.\.\s+)?(ok|FAIL|ERROR|skipped.*)$")
+    p_full_re = re.compile(r"^([^\s:]+\.py)::([^\s]+)\s+(PASSED|FAILED|SKIPPED|ERROR)\b")
+    p_start_re = re.compile(r"^([^\s:]+\.py)::([^\s]+)\s*$")
+    p_status_re = re.compile(r"^(PASSED|FAILED|SKIPPED|ERROR)\b")
+    v_re = re.compile(r"^\s*([✓✔×✕])\s+([^\s]+\.(?:test|spec)\.[tj]sx?)\s*[>›]\s*(.+?)(?:\s+\d+ms)?$")
+    sep_re = re.compile(r"^(?:-{5,}|={5,}|Ran\s+\d+\s+tests?\s+in\b)")
+    p_st_map = {"PASSED": "pass", "FAILED": "fail", "SKIPPED": "skip", "ERROR": "error"}
+
+    open_u: Optional[Tuple[str, str]] = None
+    open_p: Optional[Tuple[str, str]] = None
+
+    for line in output.splitlines():
+        # Always collect explicit case-qualified receipts preserving full qualifier (e.g. Class::method)
+        for base_r, qf, qn in rcpt_re.findall(line):
+            if qf and qn:
+                norm_qf = qf[2:] if qf.startswith("./") else qf
+                explicit_receipts.append((norm_qf, qn, base_r))
+
+        cleaned = rcpt_re.sub("", line)
+        stripped = cleaned.strip()
+
+        if sep_re.match(stripped):
+            open_u = None
+            open_p = None
+            continue
+
+        # 1. Complete single-line unittest -v
+        mu = u_full_re.match(cleaned.rstrip())
+        if mu:
+            open_u = None
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mu.group(2), mu.group(1))
+            cases.append({"test_file": tf, "test_name": case_id, "status": _unittest_status(mu.group(3))})
+            continue
+
+        # 2. Split-line unittest -v header (e.g., stdout/receipt printed before `ok` on next line)
+        mus = u_start_re.match(cleaned.rstrip())
+        if mus:
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mus.group(2), mus.group(1))
+            open_u = (tf, case_id)
+            continue
+
+        # 3. Complete single-line pytest -v (keep full Class::method node id)
+        mp = p_full_re.match(cleaned.rstrip())
+        if mp:
+            open_u = None
+            open_p = None
+            tf = mp.group(1)[2:] if mp.group(1).startswith("./") else mp.group(1)
+            cases.append({"test_file": tf, "test_name": mp.group(2), "status": p_st_map[mp.group(3)]})
+            continue
+
+        # 4. Split-line pytest -v -s header
+        mps = p_start_re.match(cleaned.rstrip())
+        if mps:
+            open_u = None
+            tf = mps.group(1)[2:] if mps.group(1).startswith("./") else mps.group(1)
+            open_p = (tf, mps.group(2))
+            continue
+
+        # 5. Closing status for open split-line unittest / pytest case
+        if open_u is not None:
+            mst = u_status_re.match(stripped)
+            if mst:
+                cases.append({"test_file": open_u[0], "test_name": open_u[1], "status": _unittest_status(mst.group(1))})
+                open_u = None
+                continue
+        if open_p is not None:
+            mpst = p_status_re.match(stripped)
+            if mpst:
+                cases.append({"test_file": open_p[0], "test_name": open_p[1], "status": p_st_map[mpst.group(1)]})
+                open_p = None
+                continue
+
+        # 6. Docstring-style unittest -v header (test_name (mod.Cls.test_name)\nDoc ... ok)
+        mud = u_doc_head_re.match(cleaned.rstrip())
+        if mud:
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mud.group(2), mud.group(1))
+            open_u = (tf, case_id)
+            continue
+
+        # 7. Vitest / Jest verbose line
+        mv = v_re.match(cleaned)
+        if mv:
+            open_u = None
+            open_p = None
+            tf = mv.group(2)[2:] if mv.group(2).startswith("./") else mv.group(2)
+            cases.append({"test_file": tf, "test_name": mv.group(3).strip(), "status": "pass" if mv.group(1) in ("✓", "✔") else "fail"})
+
+    for norm_qf, qn, base_r in explicit_receipts:
+        exact = [c for c in cases if c["test_file"] == norm_qf and c["test_name"] == qn]
+        if len(exact) == 1:
+            exact[0].setdefault("assertion_receipts", []).append(base_r)
+            continue
+        if len(exact) > 1:
+            continue
+        if "::" not in qn:
+            if "." in qn and "[" not in qn:
+                dot_norm = qn.replace(".", "::")
+                dot_exact = [c for c in cases if c["test_file"] == norm_qf and c["test_name"] == dot_norm]
+                if len(dot_exact) == 1:
+                    dot_exact[0].setdefault("assertion_receipts", []).append(base_r)
+                    continue
+            # Legacy bare method receipt: attach ONLY if uniquely matched in that file
+            suffix = f"::{qn}"
+            legacy = [c for c in cases if c["test_file"] == norm_qf and c["test_name"].endswith(suffix)]
+            if len(legacy) == 1:
+                legacy[0].setdefault("assertion_receipts", []).append(base_r)
     return cases
 
 
@@ -754,54 +1078,99 @@ def cmd_env(repo_root: Path, as_json: bool) -> int:
     return 0
 
 
-def _execute_command_record(repo_root: Path, cmd_id: str, raw_cmd: str, cwd: str, env_vars: Dict[str, str], timeout_s: int) -> Tuple[int, Dict[str, Any], str]:
-    level, expanded = classify_command(raw_cmd, repo_root, cwd=cwd)
+def _execute_command_record(repo_root: Path, cmd_id: str, raw_cmd: str, cwd: str, env_vars: Dict[str, str], timeout_s: int, *, authorize: bool = False, allow_side_effect: bool = False, isolate: str = "auto") -> Tuple[int, Dict[str, Any], str]:
+    analysis = analyze_command_rt(raw_cmd, repo_root, cwd=cwd, extra_env=env_vars)
+    level = analysis["level"]
     if level == "destructive":
-        return 2, {"error": f"refused destructive command: {raw_cmd}", "level": level, "expanded": expanded}, ""
+        return 2, {"error": f"refused destructive command: {raw_cmd}", "level": level, "expanded": analysis["expanded"]}, ""
+    if level in ("side_effect", "unknown") and not allow_side_effect:
+        return 2, {"error": f"command classified as '{level}' requires --allow-side-effect (runs in isolated worktree)", "level": level, "expanded": analysis["expanded"]}, ""
+    if authorize:
+        _grant_trust_rt(repo_root, analysis)
+    if not _is_trusted_rt(repo_root, analysis):
+        return 3, {
+            "status": "awaiting_trust_authorization", "cmd_id": cmd_id, "cmd": analysis["raw_cmd"], "cwd": cwd,
+            "env_vars": analysis["env_vars"], "level": level, "expanded": analysis["expanded_text"],
+            "cmd_signature_sha256": analysis["cmd_signature_sha256"],
+            "expanded_script_sha256": analysis["expanded_script_sha256"],
+            "hint": "Re-run with --authorize after reviewing expanded script (persists host trust in ~/.config/qsf/trust.json).",
+        }, ""
+
     ensure_qsf_dir(repo_root)
     snap = capture_source_snapshot(repo_root)
-    env = {k: v for k, v in os.environ.items() if k in _SAFE_ENV_KEYS}
-    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    env.update({str(k): str(v) for k, v in env_vars.items()})
-    work, t0, started = (repo_root / cwd).resolve(), time.monotonic(), now_iso()
+    use_wt = (isolate == "worktree") or (isolate == "auto" and level in ("side_effect", "unknown"))
+    wt_dir: Optional[Path] = None
+    exec_root = repo_root
+    if use_wt:
+        wt_dir, wt_err = _prepare_worktree_rt(repo_root, snap)
+        if wt_err or wt_dir is None:
+            return 2, {"error": f"worktree isolation failed: {wt_err}"}, ""
+        exec_root = wt_dir
+
     try:
-        proc = subprocess.run(raw_cmd, shell=True, cwd=str(work), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout_s)
-        rc, out = int(proc.returncode), proc.stdout or ""
-    except subprocess.TimeoutExpired as exc:
-        rc = 124
-        raw = exc.stdout or b""
-        out = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-    dur = round(time.monotonic() - t0, 3)
-    run_id = f"runs/{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')}-{cmd_id}-{int((time.time() % 1) * 1000):03d}"
-    rdir = repo_root / ".qsf" / run_id
-    rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / "output.log").write_text(out, encoding="utf-8")
-    tail = "\n".join(out.splitlines()[-200:])
-    rec: Dict[str, Any] = {
-        "schema": "qsf/run@1", "run_id": run_id, "cmd_id": cmd_id, "cmd": raw_cmd, "cwd": cwd,
-        "env_vars": env_vars, "source_snapshot": snap, "exit": rc, "duration_s": dur,
-        "started_at": started, "output_sha": sha256_text(tail), "cases": _parse_runner_cases(out),
-    }
-    write_json(rdir / "run.json", rec)
-    return 0, rec, tail
+        env = {k: v for k, v in os.environ.items() if k in _SAFE_ENV_KEYS}
+        env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        env.update({str(k): str(v) for k, v in analysis["env_vars"].items()})
+        work, t0, started = (exec_root / cwd).resolve(), time.monotonic(), now_iso()
+        try:
+            proc = subprocess.run(analysis["raw_cmd"], shell=True, cwd=str(work), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout_s)
+            rc, out = int(proc.returncode), proc.stdout or ""
+        except subprocess.TimeoutExpired as exc:
+            rc = 124
+            raw = exc.stdout or b""
+            out = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        dur = round(time.monotonic() - t0, 3)
+        run_id = f"runs/{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')}-{cmd_id}-{int((time.time() % 1) * 1000):03d}"
+        rdir = repo_root / ".qsf" / run_id
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "output.log").write_text(out, encoding="utf-8")
+        tail = "\n".join(out.splitlines()[-200:])
+        rec: Dict[str, Any] = {
+            "schema": "qsf/run@1", "run_id": run_id, "cmd_id": cmd_id, "cmd": analysis["raw_cmd"], "cwd": cwd,
+            "env_vars": analysis["env_vars"], "source_snapshot": snap, "exit": rc, "duration_s": dur,
+            "started_at": started, "output_sha": sha256_text(tail), "cases": _parse_runner_cases(out),
+        }
+        write_json(rdir / "run.json", rec)
+        return 0, rec, tail
+    finally:
+        if wt_dir is not None:
+            _cleanup_worktree_rt(repo_root, wt_dir)
 
 
 def _update_ledger_from_run(repo_root: Path, policy: Dict[str, Any], universe: Dict[str, Any], bindings: Dict[str, List[Dict[str, Any]]], ledger: Dict[str, Any], run_rec: Dict[str, Any]) -> None:
     snap, cmd_id = run_rec["source_snapshot"], run_rec["cmd_id"]
-    run_cases = {(c["test_file"], c["test_name"]): c for c in run_rec.get("cases", [])}
+    run_case_list = run_rec.get("cases", [])
     items_map = ledger.setdefault("items", {})
     for uid, blist in bindings.items():
         for b in blist:
             if b.get("cmd_id") != cmd_id:
                 continue
-            matched = run_cases.get((b["test_file"], b["test_name_pattern"]))
+            matched, match_reason = _match_run_case_rt(run_case_list, b["test_file"], b["test_name_pattern"])
             if matched is None:
+                if match_reason == "ambiguous_target_case":
+                    oracle = policy["oracles"][b["oracle_ref"]]
+                    bres = {
+                        "required": bool(b.get("required", True)), "mode": b.get("mode", "dedicated_case"),
+                        "test_case": f"{b['test_file']}::{b['test_name_pattern']}", "assertion_ref": b["assertion_ref"],
+                        "run_status": "pass", "c": 0.3, "binding_stale": False, "stale_reason": "ambiguous_target_case",
+                        "has_assertion_receipt": False, "run_id": run_rec["run_id"], "env_vars": run_rec.get("env_vars", {}),
+                        "source_snapshot": snap, "evidence": [run_rec["run_id"], b["assertion_ref"]],
+                    }
+                    entry = items_map.setdefault(uid, {
+                        "c": 0.0, "exercised": False, "verified": False, "oracle_ref": b["oracle_ref"],
+                        "oracle": oracle["level"], "oracle_source": oracle["oracle_source"],
+                        "expectation_stale": False, "binding_stale": False, "binding_results": {}, "last_run": run_rec["run_id"],
+                    })
+                    entry["binding_results"][b["binding_id"]] = bres
+                    entry["last_run"] = run_rec["run_id"]
+                    agg = evaluate_uid(uid, blist, entry, policy, snap, repo_root)
+                    entry.update(c=agg["c"], exercised=agg["c"] >= 0.3, verified=agg["c"] >= 0.7, expectation_stale=agg["expectation_stale"], binding_stale=agg["binding_stale"])
                 continue
             oracle = policy["oracles"][b["oracle_ref"]]
             has_rcpt = f"QSF_ASSERT_PASS:{uid}:{b['assertion_ref']}" in matched.get("assertion_receipts", [])
             bres = {
                 "required": bool(b.get("required", True)), "mode": b.get("mode", "dedicated_case"),
-                "test_case": f"{b['test_file']}::{b['test_name_pattern']}", "assertion_ref": b["assertion_ref"],
+                "test_case": f"{b['test_file']}::{matched['test_name']}", "assertion_ref": b["assertion_ref"],
                 "run_status": matched["status"], "c": 0.0, "binding_stale": False, "stale_reason": None,
                 "has_assertion_receipt": has_rcpt, "run_id": run_rec["run_id"], "env_vars": run_rec.get("env_vars", {}),
                 "source_snapshot": snap, "evidence": [run_rec["run_id"], b["assertion_ref"]],
@@ -840,7 +1209,7 @@ def _update_ledger_from_run(repo_root: Path, policy: Dict[str, Any], universe: D
     write_json(repo_root / ".qsf" / "ledger.json", ledger)
 
 
-def cmd_quick(skill_dir: Path, repo_root: Path, base_ref: str, timeout_s: int, as_json: bool) -> int:
+def cmd_quick(skill_dir: Path, repo_root: Path, base_ref: str, timeout_s: int, as_json: bool, *, authorize: bool = False, allow_side_effect: bool = False, isolate: str = "auto") -> int:
     manifest, policy, universe, index_data, bindings = _load_bundle(skill_dir)
     ledger = _load_ledger(repo_root, manifest)
     snap = capture_source_snapshot(repo_root)
@@ -849,15 +1218,19 @@ def cmd_quick(skill_dir: Path, repo_root: Path, base_ref: str, timeout_s: int, a
     cmd_map = {c["id"]: c for c in manifest.get("commands", [])}
     cmd_runs = _load_latest_cmd_runs(repo_root)
     executed_summary: List[Dict[str, Any]] = []
+    untrusted_cmds: List[Dict[str, Any]] = []
 
     for cid in scope.get("scoped_commands", []):
         centry = cmd_map.get(cid)
         if not centry:
             continue
         code, rec, tail = _execute_command_record(
-            repo_root, cid, centry["cmd"], centry.get("cwd", "."), centry.get("env_vars", {}), timeout_s
+            repo_root, cid, centry["cmd"], centry.get("cwd", "."), centry.get("env_vars", {}), timeout_s,
+            authorize=authorize, allow_side_effect=allow_side_effect, isolate=isolate,
         )
-        if code == 0:
+        if code == 3:
+            untrusted_cmds.append(rec)
+        elif code == 0:
             cmd_runs[cid] = rec
             _update_ledger_from_run(repo_root, policy, universe, bindings, ledger, rec)
             item_sum: Dict[str, Any] = {"cmd_id": cid, "run_id": rec["run_id"], "exit": rec["exit"], "duration_s": rec["duration_s"]}
@@ -866,6 +1239,11 @@ def cmd_quick(skill_dir: Path, repo_root: Path, base_ref: str, timeout_s: int, a
             executed_summary.append(item_sum)
         else:
             executed_summary.append({"cmd_id": cid, "blocked": True, "detail": rec})
+
+    if untrusted_cmds:
+        payload = {"mode": "quick", "verdict": "AWAITING_AUTHORIZATION", "untrusted_commands": untrusted_cmds, "hint": "Review expanded commands and re-run with --authorize."}
+        print(json.dumps(payload, indent=2, ensure_ascii=False) if as_json else f"qsf_rt quick: AWAITING_AUTHORIZATION ({len(untrusted_cmds)} untrusted command(s))")
+        return 3
 
     gate = evaluate_gate("quick", policy, universe, bindings, ledger, cmd_runs, snap, repo_root, scope=scope)
     payload = {
@@ -882,44 +1260,57 @@ def cmd_quick(skill_dir: Path, repo_root: Path, base_ref: str, timeout_s: int, a
 
 
 def cmd_ledger_mark(skill_dir: Path, repo_root: Path, args: argparse.Namespace) -> int:
-    manifest, policy, universe, _, _ = _load_bundle(skill_dir)
+    manifest, policy, _, _, bindings = _load_bundle(skill_dir)
     oracle = policy.get("oracles", {}).get(args.oracle_ref)
     if oracle is None:
         print(json.dumps({"ok": False, "error": f"unknown oracle_ref '{args.oracle_ref}'"}))
         return 2
     snap = capture_source_snapshot(repo_root)
     ledger = _load_ledger(repo_root, manifest)
+    bid = args.binding_id or "B-01"
+
+    # Strong O2-O5 pass marks MUST be backed by a real passing run.json record on disk!
+    uid_bindings = bindings.get(args.uid, [])
+    matched_b = next((b for b in uid_bindings if b["binding_id"] == bid), None)
+    if args.status == "pass" and args.mode != "suite_only" and oracle["level"] in _STRONG_LEVELS:
+        if matched_b is not None:
+            tf, tn, cid, env_v = matched_b["test_file"], matched_b["test_name_pattern"], matched_b.get("cmd_id"), (matched_b.get("env_vars") or {})
+            exp_rcpt = f"QSF_ASSERT_PASS:{args.uid}:{matched_b['assertion_ref']}" if matched_b.get("mode") == "assertion_trace" else None
+            ev_ok, ev_reason = _verify_run_evidence(repo_root, args.run_id, snap, test_file=tf, test_name=tn, cmd_id=cid, env_vars=env_v, mode=matched_b.get("mode", args.mode), expected_receipt=exp_rcpt)
+        else:
+            tc = args.test_case or ""
+            tf, tn = tc.split("::", 1) if "::" in tc else ("", "")
+            exp_rcpt = f"QSF_ASSERT_PASS:{args.uid}:{args.evidence[0]}" if (args.mode == "assertion_trace" and args.evidence) else None
+            ev_ok, ev_reason = _verify_run_evidence(repo_root, args.run_id, snap, test_file=tf, test_name=tn, mode=args.mode, expected_receipt=exp_rcpt)
+        if not ev_ok:
+            print(json.dumps({"ok": False, "error": f"refused unverified strong mark for {args.uid}: {ev_reason} (provide real --run-id with passing target case)"}))
+            return 2
 
     exp_deps = oracle.get("expectation_deps", [])
     exp_stale = bool(exp_deps) and compute_files_sha256(repo_root, exp_deps) != oracle.get("expectation_deps_sha")
-    if args.status != "pass":
-        c = 0.0
-    elif exp_stale or args.mode == "suite_only":
-        c = 0.3
-    else:
-        c = base_c_for_oracle(oracle["level"], oracle["oracle_source"], calibrated=bool(oracle.get("calibrated")))
-
-    bid = args.binding_id or "B-01"
     run_id = args.run_id or f"runs/manual-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')}"
     bres = {
-        "required": True, "mode": args.mode, "test_case": args.test_case or f"manual::{args.uid}",
-        "assertion_ref": args.evidence[0] if args.evidence else f"manual:{args.uid}",
-        "run_status": args.status, "c": c, "binding_stale": False,
+        "required": True, "mode": args.mode, "test_case": args.test_case or (f"{matched_b['test_file']}::{matched_b['test_name_pattern']}" if matched_b else f"manual::{args.uid}"),
+        "assertion_ref": matched_b["assertion_ref"] if matched_b else (args.evidence[0] if args.evidence else f"manual:{args.uid}"),
+        "run_status": args.status, "c": 0.0, "binding_stale": False,
         "stale_reason": "expectation_deps_drifted" if exp_stale else None,
-        "has_assertion_receipt": bool(args.receipt), "run_id": run_id, "env_vars": {},
+        "has_assertion_receipt": bool(args.receipt), "run_id": run_id,
+        "env_vars": dict(matched_b.get("env_vars") or {}) if matched_b else {},
         "source_snapshot": snap, "evidence": list(args.evidence),
     }
     entry = ledger["items"].setdefault(args.uid, {
-        "c": c, "exercised": c >= 0.3, "verified": c >= 0.7, "oracle_ref": args.oracle_ref,
+        "c": 0.0, "exercised": False, "verified": False, "oracle_ref": args.oracle_ref,
         "oracle": oracle["level"], "oracle_source": oracle["oracle_source"],
         "expectation_stale": exp_stale, "binding_stale": False, "binding_results": {}, "last_run": run_id,
     })
     entry["binding_results"][bid] = bres
-    entry.update(c=c, exercised=c >= 0.3, verified=c >= 0.7, expectation_stale=exp_stale, last_run=run_id)
+    agg = evaluate_uid(args.uid, uid_bindings, entry, policy, snap, repo_root)
+    bres["c"] = agg["c"]
+    entry.update(c=agg["c"], exercised=agg["c"] >= 0.3, verified=agg["c"] >= 0.7, expectation_stale=agg["expectation_stale"], binding_stale=agg["binding_stale"], last_run=run_id)
 
     ensure_qsf_dir(repo_root)
     write_json(repo_root / ".qsf" / "ledger.json", ledger)
-    out = {"ok": True, "uid": args.uid, "c": c, "oracle": oracle["level"], "oracle_source": oracle["oracle_source"], "expectation_stale": exp_stale}
+    out = {"ok": True, "uid": args.uid, "c": agg["c"], "strong_verified": agg["strong_verified"], "oracle": oracle["level"], "oracle_source": oracle["oracle_source"], "expectation_stale": agg["expectation_stale"]}
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0
 
@@ -1053,6 +1444,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_q = sub.add_parser("quick", help="Single-call quick verification (freshness + scope + run + gate)")
     p_q.add_argument("--diff", default="HEAD", help="Git diff base ref (default: HEAD)")
     p_q.add_argument("--timeout", type=int, default=600)
+    p_q.add_argument("--authorize", action="store_true", help="Grant host-side trust for scoped commands")
+    p_q.add_argument("--allow-side-effect", action="store_true", help="Allow side_effect/unknown commands in worktree")
+    p_q.add_argument("--isolate", choices=["auto", "worktree", "none"], default="auto")
     p_q.add_argument("--json", action="store_true")
 
     p_f = sub.add_parser("freshness", help="Check SKILL manifest fingerprints against repo")
@@ -1065,11 +1459,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_s.add_argument("--diff", default="HEAD")
     p_s.add_argument("--json", action="store_true")
 
-    p_r = sub.add_parser("run", help="Run a manifest command by cmd-id or --raw with safety classification")
+    p_r = sub.add_parser("run", help="Run a manifest command by cmd-id or --raw with host trust & isolation")
     p_r.add_argument("cmd_id", nargs="?", default=None)
     p_r.add_argument("--raw", default=None)
     p_r.add_argument("--cwd", default=".")
     p_r.add_argument("--timeout", type=int, default=600)
+    p_r.add_argument("--authorize", action="store_true", help="Grant host-side trust for this command")
+    p_r.add_argument("--allow-side-effect", action="store_true", help="Allow side_effect/unknown command in worktree")
+    p_r.add_argument("--isolate", choices=["auto", "worktree", "none"], default="auto")
     p_r.add_argument("--json", action="store_true")
 
     p_l = sub.add_parser("ledger", help="Read or mark coverage ledger")
@@ -1140,7 +1537,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(sc, indent=2, ensure_ascii=False))
         return 0
     if args.cmd == "quick":
-        return cmd_quick(skill_dir, repo_root, args.diff, args.timeout, args.json)
+        return cmd_quick(skill_dir, repo_root, args.diff, args.timeout, args.json, authorize=args.authorize, allow_side_effect=args.allow_side_effect, isolate=args.isolate)
     if args.cmd == "run":
         manifest, policy, universe, _, bindings = _load_bundle(skill_dir)
         if args.raw:
@@ -1152,7 +1549,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(json.dumps({"ok": False, "error": f"unknown cmd_id: {args.cmd_id}"}))
                 return 1
             cid, raw_c, cwd, env_vars = centry["id"], centry["cmd"], centry.get("cwd", "."), centry.get("env_vars", {})
-        code, rec, tail = _execute_command_record(repo_root, cid, raw_c, cwd, env_vars, args.timeout)
+        code, rec, tail = _execute_command_record(repo_root, cid, raw_c, cwd, env_vars, args.timeout, authorize=args.authorize, allow_side_effect=args.allow_side_effect, isolate=args.isolate)
         if code != 0:
             print(json.dumps({"ok": False, **rec}, indent=2, ensure_ascii=False))
             return code

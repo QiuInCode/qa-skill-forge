@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-from qsf.conductor import init_workspace, load_state, run_stage_recon, save_state
+from qsf.conductor import init_workspace, invalidate_downstream_state, load_state, run_stage_recon, save_state
 from qsf.emit.renderer import extract_human_blocks
 from qsf.lint import lint_skill
 from qsf.runtime_eval import (
@@ -222,11 +222,16 @@ def run_refresh(
     state["refresh_mode"] = "path_a_incremental"
     state["stale_parts"] = sorted(set(stale_parts))
     state["stale_cmd_ids"] = list(fresh.get("stale_cmd_ids", []))
-    state["h2_approval"] = None
-    state["lint_state"] = None
+    invalidate_downstream_state(state, invalidate_plan=True)
     if state["stale_parts"]:
+        state["h1_completed"] = False
+        state["verify_spec_deps_sha"] = None
+        state["h1_spec_deps_sha"] = None
         state["stage"] = "model"
     elif state["stale_cmd_ids"]:
+        state["h1_completed"] = False
+        state["verify_spec_deps_sha"] = None
+        state["h1_spec_deps_sha"] = None
         state["stage"] = "verify"
     else:
         state["stage"] = "plan"

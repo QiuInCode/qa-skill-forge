@@ -11,8 +11,13 @@ from typing import Any, Dict, Optional
 
 from qsf import __version__
 from qsf.conductor import (
+    check_stage_preconditions,
+    compute_plan_inputs_sha,
+    compute_plan_outputs_sha,
+    compute_spec_deps_sha,
     get_status,
     init_workspace,
+    invalidate_downstream_state,
     load_config,
     load_state,
     next_task,
@@ -77,13 +82,25 @@ def _cmd_submit(args: argparse.Namespace) -> int:
     return int(res.get("exit_code", 0 if res.get("ok") else 2))
 
 
+def _fail_preconditions(stage: str, errors: list[str], as_json: bool) -> int:
+    payload = {"ok": False, "exit_code": 1, "stage": stage, "errors": errors}
+    _emit_output(payload, as_json, f"qsf {stage} BLOCKED (exit=1): {'; '.join(errors)}")
+    return 1
+
+
 def _cmd_recon(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "recon", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("recon", errs, args.json)
     res = run_stage_recon(args.path)
     _emit_output(res, args.json, f"qsf recon OK: digest={res['digest_lines']} lines, stage={res['stage']}")
     return 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "verify", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("verify", errs, args.json)
     root = Path(args.path).resolve()
     state = load_state(root)
     cfg = load_config(root)
@@ -107,7 +124,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     )
     if res["exit_code"] == 0:
         state["stage"] = "h1"
+        state["h1_completed"] = False
         state["stale_cmd_ids"] = []
+        state["verify_spec_deps_sha"] = compute_spec_deps_sha(root, profile)
+        state["h1_spec_deps_sha"] = None
+        invalidate_downstream_state(state, invalidate_plan=True)
         save_state(root, state)
     _emit_output(
         res,
@@ -118,12 +139,15 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "plan", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("plan", errs, args.json)
     root = Path(args.path).resolve()
     state = load_state(root)
     qdir = root / ".qsf"
     profile = json.loads((qdir / "profile.json").read_text(encoding="utf-8"))
     recon = json.loads((qdir / "recon.json").read_text(encoding="utf-8")) if (qdir / "recon.json").is_file() else None
-    vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8")) if (qdir / "verify.json").is_file() else None
+    vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
 
     bundle = build_plan_bundle(root, profile, recon=recon, verify_report=vrep)
     (qdir / "plan.json").write_text(json.dumps(bundle["plan"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -132,6 +156,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     (qdir / "index.json").write_text(json.dumps(bundle["index"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (qdir / "profile.json").write_text(json.dumps(bundle["profile"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+    state["plan_inputs_sha"] = compute_plan_inputs_sha(root)
+    state["plan_outputs_sha"] = compute_plan_outputs_sha(root)
+    invalidate_downstream_state(state, invalidate_plan=False)
     state["stage"] = "emit"
     save_state(root, state)
     out = {
@@ -147,6 +174,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _cmd_emit(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "emit", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("emit", errs, args.json)
     root = Path(args.path).resolve()
     state = load_state(root)
     cfg = load_config(root)
@@ -158,7 +188,7 @@ def _cmd_emit(args: argparse.Namespace) -> int:
     policy = json.loads((qdir / "policy.json").read_text(encoding="utf-8"))
     index_data = json.loads((qdir / "index.json").read_text(encoding="utf-8"))
     recon = json.loads((qdir / "recon.json").read_text(encoding="utf-8")) if (qdir / "recon.json").is_file() else None
-    vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8")) if (qdir / "verify.json").is_file() else None
+    vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
     diag = json.loads((qdir / "verify-diagnosis.json").read_text(encoding="utf-8")) if (qdir / "verify-diagnosis.json").is_file() else {}
     preserved_hb = json.loads((qdir / "preserved-human-blocks.json").read_text(encoding="utf-8")) if (qdir / "preserved-human-blocks.json").is_file() else None
 
@@ -177,7 +207,8 @@ def _cmd_emit(args: argparse.Namespace) -> int:
         h1_assumed_defaults=bool(state.get("h1_assumed_defaults", False)),
         preserved_human_blocks=preserved_hb,
     )
-    # Persist non-self-referential staging_sha256 in state.json & invalidate prior H2 approval
+    # Persist non-self-referential staging_sha256 & plan provenance in state.json; invalidate prior H2
+    state["emit_plan_sha"] = compute_plan_outputs_sha(root)
     state["staging_sha256"] = res["staging_sha256"]
     state["h2_approval"] = None
     state["lint_state"] = None
@@ -189,6 +220,9 @@ def _cmd_emit(args: argparse.Namespace) -> int:
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "eval", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("eval", errs, args.json)
     res = run_stage_eval(
         args.path,
         run_trigger=args.trigger,
@@ -204,6 +238,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_install(args: argparse.Namespace) -> int:
+    ok, errs = check_stage_preconditions(args.path, "install", force=getattr(args, "force", False))
+    if not ok:
+        return _fail_preconditions("install", errs, args.json)
     cfg = load_config(Path(args.path).resolve())
     if args.mirror is not None:
         mirrors = [m.strip() for m in args.mirror.split(",") if m.strip()] if args.mirror != "none" else []
@@ -312,9 +349,10 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         split=args.split,
         repeat=args.repeat,
         frozen_skill_dir=Path(args.frozen_skill).resolve() if args.frozen_skill else None,
+        suite_cmd=getattr(args, "suite_cmd", None),
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0
+    return int(res.get("exit_code", 0 if res.get("ok", True) else 2))
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -480,6 +518,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_brun.add_argument("--split", default="held-out")
     p_brun.add_argument("--repeat", type=int, default=1)
     p_brun.add_argument("--frozen-skill", default=None)
+    p_brun.add_argument("--suite-cmd", default=None, help="Project test suite command for A3 baseline")
     p_brun.set_defaults(func=_cmd_bench)
 
     p_doc = sub.add_parser("doctor", help="Check qsf schemas, KB TOMLs, and runtime environment")

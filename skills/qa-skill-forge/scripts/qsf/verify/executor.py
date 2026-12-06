@@ -62,35 +62,153 @@ def _looks_like_test_runner(output: str) -> bool:
     return any(p.search(output) for p in _TEST_RUNNER_PATTERNS)
 
 
+def _unittest_qual_to_file_and_case(qual: str, method_name: str) -> Tuple[str, str]:
+    """Return `(test_file, full_case_id)` preserving `Class::method` from unittest qualified names."""
+    parts = [p for p in qual.split(".") if p]
+    cls_name: Optional[str] = None
+    if len(parts) >= 3 and parts[-1] == method_name:
+        mod_parts = parts[:-2]
+        cls_name = parts[-2]
+    elif len(parts) >= 2:
+        mod_parts = parts[:-1]
+        cls_name = parts[-1] if parts[-1] != method_name else None
+    else:
+        mod_parts = []
+        cls_name = parts[0] if (parts and parts[0] != method_name) else None
+
+    if not mod_parts:
+        tf = "tests/unknown.py"
+    elif mod_parts[0] == "tests":
+        tf = "/".join(mod_parts) + ".py"
+    else:
+        tf = "tests/" + "/".join(mod_parts) + ".py"
+
+    full_case = f"{cls_name}::{method_name}" if cls_name else method_name
+    return tf, full_case
+
+
+def _unittest_status(raw: str) -> str:
+    if raw == "ok":
+        return "pass"
+    if raw.startswith("skipped"):
+        return "skip"
+    if raw == "ERROR":
+        return "error"
+    return "fail"
+
+
 def _parse_cases_from_output(output: str) -> List[Dict[str, Any]]:
-    """Best-effort structured case parser for Python unittest, pytest, vitest, and receipt lines."""
+    """Structured case parser preserving full framework IDs (`Class::method`) with explicit case-qualified receipts ONLY.
+
+    Mirrors `qsf_rt._parse_runner_cases` identically: unqualified or ambiguous bare-method receipts
+    are never guessed onto cases.
+    """
     cases: List[Dict[str, Any]] = []
-    receipts_by_case: Dict[str, List[str]] = {}
-    for m in re.finditer(r"(QSF_ASSERT_PASS:[^\s]+)", output):
-        receipts_by_case.setdefault("*", []).append(m.group(1))
+    explicit_receipts: List[Tuple[str, str, str]] = []
+    rcpt_re = re.compile(r"(QSF_ASSERT_PASS:[^\s@]+)(?:@([^\s:]+)::([^\s]+))?")
+    u_full_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$")
+    u_start_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.(?:\s+(.*))?$")
+    u_doc_head_re = re.compile(r"^(\w+)\s+\(([\w.]+)\)\s*$")
+    u_status_re = re.compile(r"^(?:.*\s+\.\.\.\s+)?(ok|FAIL|ERROR|skipped.*)$")
+    p_full_re = re.compile(r"^([^\s:]+\.py)::([^\s]+)\s+(PASSED|FAILED|SKIPPED|ERROR)\b")
+    p_start_re = re.compile(r"^([^\s:]+\.py)::([^\s]+)\s*$")
+    p_status_re = re.compile(r"^(PASSED|FAILED|SKIPPED|ERROR)\b")
+    v_re = re.compile(r"^\s*([✓✔×✕])\s+([^\s]+\.(?:test|spec)\.[tj]sx?)\s*[>›]\s*(.+?)(?:\s+\d+ms)?$")
+    sep_re = re.compile(r"^(?:-{5,}|={5,}|Ran\s+\d+\s+tests?\s+in\b)")
+    p_st_map = {"PASSED": "pass", "FAILED": "fail", "SKIPPED": "skip", "ERROR": "error"}
 
-    # Python unittest -v: test_foo (module.TestClass.test_foo) ... ok|FAIL|ERROR|skipped
-    for m in re.finditer(r"^(\w+)\s+\(([\w.]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$", output, re.M):
-        name, qual, status_raw = m.group(1), m.group(2), m.group(3)
-        st = "pass" if status_raw == "ok" else ("skip" if status_raw.startswith("skipped") else ("error" if status_raw == "ERROR" else "fail"))
-        mod_part = qual.split(".")[0]
-        test_file = f"tests/{mod_part}.py" if not mod_part.startswith("tests") else mod_part.replace(".", "/") + ".py"
-        cases.append({"test_file": test_file, "test_name": name, "status": st})
+    open_u: Optional[Tuple[str, str]] = None
+    open_p: Optional[Tuple[str, str]] = None
 
-    # pytest -v: tests/test_foo.py::TestCls::test_bar PASSED|FAILED|SKIPPED
-    for m in re.finditer(r"^([^\s:]+\.py)::([^\s]+)\s+(PASSED|FAILED|SKIPPED|ERROR)\b", output, re.M):
-        tf, tn, st_raw = m.group(1), m.group(2), m.group(3)
-        st_map = {"PASSED": "pass", "FAILED": "fail", "SKIPPED": "skip", "ERROR": "error"}
-        cases.append({"test_file": tf, "test_name": tn.split("::")[-1], "status": st_map[st_raw]})
+    for line in output.splitlines():
+        for base_r, qf, qn in rcpt_re.findall(line):
+            if qf and qn:
+                norm_qf = qf[2:] if qf.startswith("./") else qf
+                explicit_receipts.append((norm_qf, qn, base_r))
 
-    # vitest / jest basic lines: ✓ tests/foo.test.ts > name
-    for m in re.finditer(r"^\s*([✓✔×✕])\s+([^\s]+\.(?:test|spec)\.[tj]sx?)\s*[>›]\s*(.+?)(?:\s+\d+ms)?$", output, re.M):
-        sym, tf, tn = m.group(1), m.group(2), m.group(3).strip()
-        cases.append({"test_file": tf, "test_name": tn, "status": "pass" if sym in ("✓", "✔") else "fail"})
+        cleaned = rcpt_re.sub("", line)
+        stripped = cleaned.strip()
 
-    if receipts_by_case.get("*") and cases:
-        for c in cases:
-            c["assertion_receipts"] = list(receipts_by_case["*"])
+        if sep_re.match(stripped):
+            open_u = None
+            open_p = None
+            continue
+
+        mu = u_full_re.match(cleaned.rstrip())
+        if mu:
+            open_u = None
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mu.group(2), mu.group(1))
+            cases.append({"test_file": tf, "test_name": case_id, "status": _unittest_status(mu.group(3))})
+            continue
+
+        mus = u_start_re.match(cleaned.rstrip())
+        if mus:
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mus.group(2), mus.group(1))
+            open_u = (tf, case_id)
+            continue
+
+        mp = p_full_re.match(cleaned.rstrip())
+        if mp:
+            open_u = None
+            open_p = None
+            tf = mp.group(1)[2:] if mp.group(1).startswith("./") else mp.group(1)
+            cases.append({"test_file": tf, "test_name": mp.group(2), "status": p_st_map[mp.group(3)]})
+            continue
+
+        mps = p_start_re.match(cleaned.rstrip())
+        if mps:
+            open_u = None
+            tf = mps.group(1)[2:] if mps.group(1).startswith("./") else mps.group(1)
+            open_p = (tf, mps.group(2))
+            continue
+
+        if open_u is not None:
+            mst = u_status_re.match(stripped)
+            if mst:
+                cases.append({"test_file": open_u[0], "test_name": open_u[1], "status": _unittest_status(mst.group(1))})
+                open_u = None
+                continue
+        if open_p is not None:
+            mpst = p_status_re.match(stripped)
+            if mpst:
+                cases.append({"test_file": open_p[0], "test_name": open_p[1], "status": p_st_map[mpst.group(1)]})
+                open_p = None
+                continue
+
+        mud = u_doc_head_re.match(cleaned.rstrip())
+        if mud:
+            open_p = None
+            tf, case_id = _unittest_qual_to_file_and_case(mud.group(2), mud.group(1))
+            open_u = (tf, case_id)
+            continue
+
+        mv = v_re.match(cleaned)
+        if mv:
+            open_u = None
+            open_p = None
+            tf = mv.group(2)[2:] if mv.group(2).startswith("./") else mv.group(2)
+            cases.append({"test_file": tf, "test_name": mv.group(3).strip(), "status": "pass" if mv.group(1) in ("✓", "✔") else "fail"})
+
+    for norm_qf, qn, base_r in explicit_receipts:
+        exact = [c for c in cases if c["test_file"] == norm_qf and c["test_name"] == qn]
+        if len(exact) == 1:
+            exact[0].setdefault("assertion_receipts", []).append(base_r)
+            continue
+        if len(exact) > 1:
+            continue
+        if "::" not in qn:
+            if "." in qn and "[" not in qn:
+                dot_norm = qn.replace(".", "::")
+                dot_exact = [c for c in cases if c["test_file"] == norm_qf and c["test_name"] == dot_norm]
+                if len(dot_exact) == 1:
+                    dot_exact[0].setdefault("assertion_receipts", []).append(base_r)
+                    continue
+            suffix = f"::{qn}"
+            legacy = [c for c in cases if c["test_file"] == norm_qf and c["test_name"].endswith(suffix)]
+            if len(legacy) == 1:
+                legacy[0].setdefault("assertion_receipts", []).append(base_r)
     return cases
 
 

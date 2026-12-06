@@ -17,8 +17,11 @@ from qsf.paths import kb_dir, schemas_dir
 from qsf.recon import render_recon_digest, run_recon
 from qsf.runtime_eval import (
     capture_source_snapshot,
+    compute_binding_approval_key,
     compute_expectation_sha256,
+    compute_files_sha256,
     compute_staging_sha256,
+    expand_repo_globs,
     verify_binding_candidate,
 )
 from qsf.safety import DEFAULT_FORBIDDEN_ACTIONS
@@ -57,6 +60,141 @@ def _now_iso() -> str:
 
 def _qsf_dir(repo_root: Path) -> Path:
     return repo_root / ".qsf"
+
+
+_SPEC_REF_FILE_RE = re.compile(r"^([^#]+)")
+
+
+def collect_profile_spec_dep_files(profile: Dict[str, Any]) -> List[str]:
+    """Collect all repo-relative doc/config/spec files referenced by expectation_evidence in profile."""
+    files: set[str] = set()
+
+    def _add_ev(ev: Any) -> None:
+        if not isinstance(ev, dict):
+            return
+        if ev.get("kind") not in ("doc", "config", "code"):
+            return
+        m = _SPEC_REF_FILE_RE.match(str(ev.get("ref", "")))
+        if m:
+            files.add(m.group(1))
+
+    for part in ("features", "business_rules", "oracles", "invariants", "state_machines", "data_domains", "exclusions"):
+        for item in profile.get(part, []) or []:
+            if not isinstance(item, dict):
+                continue
+            for ev in item.get("expectation_evidence", []) or []:
+                _add_ev(ev)
+            for ev in item.get("evidence", []) or []:
+                if isinstance(ev, dict) and ev.get("kind") in ("doc", "config"):
+                    _add_ev(ev)
+            for sub_key in ("acceptance_criteria", "actions"):
+                for sub in item.get(sub_key, []) or []:
+                    if isinstance(sub, dict):
+                        for ev in sub.get("expectation_evidence", []) or []:
+                            _add_ev(ev)
+    return sorted(files)
+
+
+def compute_spec_deps_sha(repo_root: Path, profile: Dict[str, Any]) -> str:
+    """Deterministic SHA-256 of all live spec/doc/config dependency files referenced by profile expectations."""
+    return compute_files_sha256(repo_root, collect_profile_spec_dep_files(profile))
+
+
+def verify_profile_spec_freshness(
+    repo_root: Path,
+    profile: Dict[str, Any],
+    state: Dict[str, Any],
+    verify_report: Optional[Dict[str, Any]] = None,
+    *,
+    require_h1_match: bool = True,
+) -> List[str]:
+    """Ensure source spec/doc files referenced by profile expectations have not drifted since verify & H1."""
+    errors: List[str] = []
+    kb_root = kb_dir()
+    spec_files = collect_profile_spec_dep_files(profile)
+    live_spec_sha = compute_files_sha256(repo_root, spec_files)
+
+    # 1. Re-verify every expectation_evidence anchor (catches quote or heading drift immediately)
+    for part in ("features", "business_rules", "oracles", "invariants"):
+        for item in profile.get(part, []) or []:
+            if not isinstance(item, dict):
+                continue
+            eid = item.get("id", part)
+            for ev in item.get("expectation_evidence", []) or []:
+                if isinstance(ev, dict) and ev.get("kind") in ("doc", "config", "code"):
+                    res = verify_evidence(ev, repo_root, kb_root=kb_root)
+                    if not res.ok:
+                        errors.append(f"spec drift in {eid} (expectation_evidence): {res.message}")
+            for sub_key in ("acceptance_criteria", "actions"):
+                for sub in item.get(sub_key, []) or []:
+                    if not isinstance(sub, dict):
+                        continue
+                    for ev in sub.get("expectation_evidence", []) or []:
+                        if isinstance(ev, dict) and ev.get("kind") in ("doc", "config", "code"):
+                            res = verify_evidence(ev, repo_root, kb_root=kb_root)
+                            if not res.ok:
+                                errors.append(f"spec drift in {eid}/{sub_key}: {res.message}")
+
+    # 2. Verify live spec files match hashes captured at `verify` and `h1`
+    v_sha = state.get("verify_spec_deps_sha")
+    if v_sha and live_spec_sha != v_sha:
+        errors.append(
+            "spec dependency files changed after `qsf verify` (update model parts, re-run `qsf verify` and H1 before planning/emitting)"
+        )
+    h1_sha = state.get("h1_spec_deps_sha")
+    if require_h1_match and h1_sha and live_spec_sha != h1_sha:
+        errors.append(
+            "spec dependency files changed after H1 confirmation (update model parts, re-run `qsf verify` and H1 before planning/emitting)"
+        )
+
+    # 3. Cross-check against verify.json fingerprints for groups containing spec dependency files
+    if isinstance(verify_report, dict) and spec_files:
+        spec_set = set(spec_files)
+        fps = verify_report.get("fingerprints") or {}
+        for gname, ginfo in sorted(fps.items()):
+            pats = ginfo.get("files", [])
+            if not pats:
+                continue
+            expanded = expand_repo_globs(repo_root, pats)
+            if spec_set & set(expanded):
+                live_gsha = compute_files_sha256(repo_root, expanded)
+                if live_gsha != ginfo.get("sha256"):
+                    errors.append(
+                        f"spec fingerprint group '{gname}' drifted since `.qsf/verify.json` was captured (re-verify and re-confirm H1)"
+                    )
+    return errors
+
+
+def compute_plan_inputs_sha(repo_root: Path) -> str:
+    """Deterministic digest of upstream inputs to `qsf plan` (profile, verify, h1 answers, recon, plus live spec deps)."""
+    files = [".qsf/profile.json", ".qsf/verify.json", ".qsf/h1-answers.json", ".qsf/recon.json"]
+    prof_path = _qsf_dir(repo_root) / "profile.json"
+    if prof_path.is_file():
+        try:
+            prof = json.loads(prof_path.read_text(encoding="utf-8"))
+            files.extend(collect_profile_spec_dep_files(prof))
+        except Exception:
+            pass
+    return compute_files_sha256(repo_root, files)
+
+
+def compute_plan_outputs_sha(repo_root: Path) -> str:
+    """Deterministic digest of `qsf plan` output artifacts consumed by `qsf emit`."""
+    return compute_files_sha256(
+        repo_root,
+        [".qsf/plan.json", ".qsf/universe.json", ".qsf/policy.json", ".qsf/index.json"],
+    )
+
+
+def invalidate_downstream_state(state: Dict[str, Any], *, invalidate_plan: bool = True) -> None:
+    """Clear stale downstream hashes and approvals whenever upstream artifacts change."""
+    if invalidate_plan:
+        state["plan_inputs_sha"] = None
+        state["plan_outputs_sha"] = None
+    state["emit_plan_sha"] = None
+    state["staging_sha256"] = None
+    state["lint_state"] = None
+    state["h2_approval"] = None
 
 
 def load_state(repo_root: Path) -> Dict[str, Any]:
@@ -151,8 +289,14 @@ def init_workspace(
         "stale_parts": [],
         "pending_slots": [],
         "eval_retries": 0,
+        "verify_spec_deps_sha": None,
+        "h1_spec_deps_sha": None,
+        "plan_inputs_sha": None,
+        "plan_outputs_sha": None,
+        "emit_plan_sha": None,
         "staging_sha256": None,
         "lint_state": None,
+        "h1_completed": False,
         "h1_assumed_defaults": False,
         "h2_approval": None,
         "warnings": warnings,
@@ -285,6 +429,9 @@ def run_stage_recon(repo_root: str | Path) -> Dict[str, Any]:
     _prefill_profile_skeleton(root, recon)
 
     state["source_snapshot"] = recon["target"]["source_snapshot"]
+    state["verify_spec_deps_sha"] = None
+    state["h1_spec_deps_sha"] = None
+    invalidate_downstream_state(state, invalidate_plan=True)
     if state.get("stage") in ("init", "recon"):
         state["stage"] = "model"
     save_state(root, state)
@@ -500,6 +647,115 @@ def _validate_profile_semantics(repo_root: Path, profile: Dict[str, Any], parts_
     return errors
 
 
+def check_stage_preconditions(repo_root: str | Path, stage: str, *, force: bool = False) -> Tuple[bool, List[str]]:
+    """Enforce DESIGN.md §4.4 stage prerequisites before executing a CLI stage (exit 1 on failure)."""
+    root = Path(repo_root).resolve()
+    qdir = _qsf_dir(root)
+    errors: List[str] = []
+    if not (qdir / "state.json").is_file():
+        return False, ["QSF not initialized (.qsf/state.json missing; run `qsf init`)"]
+    state = load_state(root)
+    cur_stage = state.get("stage", "init")
+    stage_idx = {s: i for i, s in enumerate(STAGES)}
+
+    if stage == "recon":
+        return True, []
+
+    if stage == "verify":
+        if not (qdir / "recon.json").is_file():
+            errors.append("missing .qsf/recon.json (run `qsf recon` first)")
+        if not (qdir / "profile.json").is_file():
+            errors.append("missing .qsf/profile.json (complete `model` batches first)")
+        if state.get("stale_parts"):
+            errors.append(f"unresolved stale model parts: {state['stale_parts']}")
+        required_batches = {b for b, _, _ in MODEL_BATCHES}
+        if not state.get("refresh_mode") == "path_a_incremental":
+            missing_b = sorted(required_batches - set(state.get("completed_batches", [])))
+            if missing_b and not force:
+                errors.append(f"model stage incomplete; pending batches: {missing_b}")
+        return (len(errors) == 0), errors
+
+    if stage == "plan":
+        if not (qdir / "profile.json").is_file():
+            errors.append("missing .qsf/profile.json")
+        if not (qdir / "verify.json").is_file():
+            errors.append("command verification incomplete (.qsf/verify.json missing; run `qsf verify` first)")
+        if not state.get("h1_completed"):
+            errors.append("H1 checkpoint not completed (submit `.qsf/h1-answers.json` via `qsf submit h1 ...` first)")
+        if not force and stage_idx.get(cur_stage, 0) < stage_idx["plan"]:
+            errors.append(f"current stage is '{cur_stage}', must finish verify and h1 before `plan`")
+        if not errors:
+            prof = _load_profile(root)
+            vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
+            errors.extend(verify_profile_spec_freshness(root, prof, state, vrep, require_h1_match=True))
+        return (len(errors) == 0), errors
+
+    if stage == "emit":
+        for req in ("profile.json", "plan.json", "universe.json", "policy.json", "index.json", "verify.json"):
+            if not (qdir / req).is_file():
+                errors.append(f"missing .qsf/{req} (run prerequisite stages before `emit`)")
+        if not state.get("h1_completed"):
+            errors.append("H1 checkpoint not completed before `emit`")
+        if not force and stage_idx.get(cur_stage, 0) < stage_idx["emit"]:
+            errors.append(f"current stage is '{cur_stage}', must run `qsf plan` before `emit`")
+        if not errors:
+            prof = _load_profile(root)
+            vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
+            errors.extend(verify_profile_spec_freshness(root, prof, state, vrep, require_h1_match=True))
+            live_in_sha = compute_plan_inputs_sha(root)
+            if state.get("plan_inputs_sha") != live_in_sha:
+                errors.append("plan artifacts are stale relative to current profile/verify/h1/spec inputs (re-run `qsf plan`)")
+            live_out_sha = compute_plan_outputs_sha(root)
+            if state.get("plan_outputs_sha") != live_out_sha:
+                errors.append("plan output artifacts are missing plan provenance or changed since `qsf plan` (re-run `qsf plan`)")
+        return (len(errors) == 0), errors
+
+    if stage == "eval":
+        staging = qdir / "skill-staging" / state["skill_name"]
+        if not staging.is_dir():
+            errors.append("staging directory missing (run `qsf emit` first)")
+        if not state.get("staging_sha256"):
+            errors.append("missing staging_sha256 in state.json (run `qsf emit` first)")
+        if not force and stage_idx.get(cur_stage, 0) < stage_idx["eval"]:
+            errors.append(f"current stage is '{cur_stage}', must run `qsf emit` before `eval`")
+        if (qdir / "profile.json").is_file() and (qdir / "verify.json").is_file():
+            prof = _load_profile(root)
+            vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
+            errors.extend(verify_profile_spec_freshness(root, prof, state, vrep, require_h1_match=True))
+        if state.get("plan_inputs_sha") != compute_plan_inputs_sha(root):
+            errors.append("plan inputs changed since last `qsf plan` (re-run `qsf plan` and `qsf emit`)")
+        if state.get("emit_plan_sha") != compute_plan_outputs_sha(root):
+            errors.append("staging bundle is stale relative to current plan outputs (re-run `qsf emit`)")
+        return (len(errors) == 0), errors
+
+    if stage == "install":
+        if not state.get("h1_completed"):
+            errors.append("H1 checkpoint not completed before `install`")
+        if not state.get("staging_sha256"):
+            errors.append("missing staging_sha256 (run `qsf emit` and `qsf eval` first)")
+        if (qdir / "profile.json").is_file() and (qdir / "verify.json").is_file():
+            prof = _load_profile(root)
+            vrep = json.loads((qdir / "verify.json").read_text(encoding="utf-8"))
+            errors.extend(verify_profile_spec_freshness(root, prof, state, vrep, require_h1_match=True))
+        if state.get("plan_inputs_sha") != compute_plan_inputs_sha(root):
+            errors.append("plan inputs changed since last `qsf plan` (re-run `qsf plan`, `qsf emit`, `qsf eval`, H2)")
+        if state.get("emit_plan_sha") != compute_plan_outputs_sha(root):
+            errors.append("staging bundle is stale relative to current plan outputs (re-run `qsf emit`, `qsf eval`, H2)")
+        return (len(errors) == 0), errors
+
+    return False, [f"unknown CLI stage: '{stage}'"]
+
+
+def _load_preserved_ids(repo_root: Path) -> Optional[Dict[str, Any]]:
+    p = _qsf_dir(repo_root) / "preserved-ids.json"
+    if p.is_file():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
+
+
 def next_task(repo_root: str | Path) -> Dict[str, Any]:
     """Return next step contract per DESIGN.md §4.4 (`qsf next --json`)."""
     root = Path(repo_root).resolve()
@@ -521,22 +777,27 @@ def next_task(repo_root: str | Path) -> Dict[str, Any]:
         }
 
     if stage == "model":
+        preserved_ids = _load_preserved_ids(root)
+        preserve_note = " MUST preserve historical IDs listed in `existing.preserved_ids` so existing test-bindings do not orphan." if preserved_ids else ""
         stale_parts = list(state.get("stale_parts", []))
         if stale_parts:
             part = stale_parts[0]
+            ex_payload: Any = profile.get(part)
+            if preserved_ids:
+                ex_payload = {"current": profile.get(part), "preserved_ids": preserved_ids}
             return {
                 "kind": "agent_task",
                 "stage": "model",
                 "part": part,
-                "instructions": f"Incremental refresh: update profile part `{part}` preserving existing entity IDs (see references/stage-model.md).",
-                "inputs": [".qsf/recon-digest.md", ".qsf/recon.json", f".qsf/profile.json#{part}"],
+                "instructions": f"Incremental refresh: update profile part `{part}` preserving existing entity IDs (see references/stage-model.md).{preserve_note}",
+                "inputs": [".qsf/recon-digest.md", ".qsf/recon.json", f".qsf/profile.json#{part}"] + ([".qsf/preserved-ids.json"] if preserved_ids else []),
                 "output": {
                     "file": f".qsf/inbox/{part}.json",
                     "submit_cmd": f"qsf submit model:{part} .qsf/inbox/{part}.json",
                     "schema": f"schemas/profile.schema.json#/properties/{part}",
                 },
                 "kb": ["recipes/core-scope.md"],
-                "existing": profile.get(part),
+                "existing": ex_payload,
             }
 
         done_batches = set(state.get("completed_batches", []))
@@ -547,20 +808,23 @@ def next_task(repo_root: str | Path) -> Dict[str, Any]:
                 state.setdefault("completed_batches", []).append("ux_game")
                 save_state(root, state)
                 continue
+            existing_data: Dict[str, Any] = {p: profile.get(p) for p in parts if p in profile}
+            if preserved_ids:
+                existing_data["preserved_ids"] = preserved_ids
             return {
                 "kind": "agent_task",
                 "stage": "model",
                 "part": bname,
                 "parts": list(parts),
-                "instructions": f"Extract profile batch `{bname}` ({', '.join(parts)}) with verified evidence anchors (see references/stage-model.md).",
-                "inputs": [".qsf/recon-digest.md", ".qsf/recon.json", ".qsf/profile.json"],
+                "instructions": f"Extract profile batch `{bname}` ({', '.join(parts)}) with verified evidence anchors (see references/stage-model.md).{preserve_note}",
+                "inputs": [".qsf/recon-digest.md", ".qsf/recon.json", ".qsf/profile.json"] + ([".qsf/preserved-ids.json"] if preserved_ids else []),
                 "output": {
                     "file": f".qsf/inbox/{bname}.json",
                     "submit_cmd": f"qsf submit model:{bname} .qsf/inbox/{bname}.json",
                     "schema": "schemas/profile.schema.json",
                 },
                 "kb": list(kbs),
-                "existing": {p: profile.get(p) for p in parts if p in profile},
+                "existing": existing_data,
             }
         # All batches completed -> advance to verify
         state["stage"] = "verify"
@@ -689,6 +953,8 @@ def submit_artifact(
         (_qsf_dir(root) / "verify-diagnosis.json").write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        invalidate_downstream_state(state, invalidate_plan=False)
+        save_state(root, state)
         return {"ok": True, "exit_code": 0, "diagnosed": sorted(data.keys())}
 
     # 3. h1
@@ -772,6 +1038,11 @@ def _submit_model(
         return {"ok": False, "exit_code": 2, "errors": all_errors}
 
     _save_profile(root, profile)
+    state["verify_spec_deps_sha"] = None
+    state["h1_spec_deps_sha"] = None
+    invalidate_downstream_state(state, invalidate_plan=True)
+    state["h1_completed"] = False
+    stage_idx = {s: i for i, s in enumerate(STAGES)}
 
     # Update progress in state.json
     if sub in BATCH_TO_PARTS:
@@ -793,6 +1064,8 @@ def _submit_model(
             state["stale_parts"] = [x for x in state["stale_parts"] if x != sub]
             if not state["stale_parts"]:
                 state["stage"] = "verify"
+        elif not state.get("stale_parts") and stage_idx.get(state.get("stage", "init"), 0) > stage_idx["verify"]:
+            state["stage"] = "verify"
 
     save_state(root, state)
     return {
@@ -872,10 +1145,18 @@ def _submit_h1(root: Path, state: Dict[str, Any], data: Any, *, assume_defaults:
     if errors:
         return {"ok": False, "exit_code": 2, "errors": errors}
 
+    # Verify spec dependency files did not drift after `qsf verify` before confirming H1
+    vrep_path = _qsf_dir(root) / "verify.json"
+    vrep = json.loads(vrep_path.read_text(encoding="utf-8")) if vrep_path.is_file() else None
+    spec_errors = verify_profile_spec_freshness(root, profile, state, vrep, require_h1_match=False)
+    if spec_errors:
+        return {"ok": False, "exit_code": 2, "errors": spec_errors}
+
     _save_profile(root, profile)
     (_qsf_dir(root) / "h1-answers.json").write_text(
         json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    invalidate_downstream_state(state, invalidate_plan=True)
 
     if rejected_blocks:
         # Roll back to model stage only for affected parts
@@ -892,8 +1173,12 @@ def _submit_h1(root: Path, state: Dict[str, Any], data: Any, *, assume_defaults:
             elif blk.startswith("R-"):
                 affected_parts.append("risks")
         state["stale_parts"] = sorted(set(affected_parts)) or ["open_questions"]
+        state["h1_completed"] = False
+        state["h1_spec_deps_sha"] = None
         state["stage"] = "model"
     else:
+        state["h1_completed"] = True
+        state["h1_spec_deps_sha"] = compute_spec_deps_sha(root, profile)
         state["h1_assumed_defaults"] = bool(assume_defaults or (accepted_defaults and not confirmed_ids))
         state["stage"] = "plan"
 
@@ -941,6 +1226,12 @@ def _submit_plan_overrides(root: Path, state: Dict[str, Any], data: Any) -> Dict
         return {"ok": False, "exit_code": 2, "errors": [str(i) for i in issues]}
 
     plan_path.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    state["plan_inputs_sha"] = compute_plan_inputs_sha(root)
+    state["plan_outputs_sha"] = compute_plan_outputs_sha(root)
+    invalidate_downstream_state(state, invalidate_plan=False)
+    stage_idx = {s: i for i, s in enumerate(STAGES)}
+    if stage_idx.get(state.get("stage", "init"), 0) > stage_idx["emit"]:
+        state["stage"] = "emit"
     save_state(root, state)
     return {"ok": True, "exit_code": 0, "stage": state["stage"]}
 
@@ -985,7 +1276,7 @@ def _submit_bindings_verify(root: Path, state: Dict[str, Any], data: Any) -> Dic
         return {"ok": False, "exit_code": 2, "errors": ["policy.json not found; run `qsf plan` or `qsf emit` first"]}
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
     current_snap = capture_source_snapshot(root)
-    h2_approved = set(state.get("h2_approved_bindings", []))
+    h2_approved = list(state.get("h2_approved_bindings", []))
 
     verified_path = _qsf_dir(root) / "verified-bindings.json"
     if verified_path.is_file():
@@ -1035,6 +1326,9 @@ def _submit_bindings_verify(root: Path, state: Dict[str, Any], data: Any) -> Dic
         if tb_issues:
             return {"ok": False, "exit_code": 2, "errors": [str(i) for i in tb_issues]}
         verified_path.write_text(json.dumps(store, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if state.get("staging_sha256"):
+            invalidate_downstream_state(state, invalidate_plan=False)
+            save_state(root, state)
 
     if pending_h2:
         (_qsf_dir(root) / "pending-binding-reviews.json").write_text(
@@ -1078,7 +1372,69 @@ def _submit_h2(root: Path, state: Dict[str, Any], data: Any) -> Dict[str, Any]:
         }
 
     if isinstance(data.get("approved_bindings"), list):
-        state["h2_approved_bindings"] = sorted(set(state.get("h2_approved_bindings", [])) | set(data["approved_bindings"]))
+        pending_path = _qsf_dir(root) / "pending-binding-reviews.json"
+        pending_cards: List[Dict[str, Any]] = (
+            json.loads(pending_path.read_text(encoding="utf-8")) if pending_path.is_file() else []
+        )
+        cards_by_key = {c["approval_key"]: c for c in pending_cards if isinstance(c, dict) and c.get("approval_key")}
+        cards_by_bid: Dict[str, List[Dict[str, Any]]] = {}
+        for c in pending_cards:
+            if isinstance(c, dict) and c.get("binding_id"):
+                cards_by_bid.setdefault(c["binding_id"], []).append(c)
+
+        existing_records: Dict[str, Dict[str, Any]] = {}
+        for rec in state.get("h2_approved_bindings", []):
+            if isinstance(rec, dict) and rec.get("approval_key"):
+                existing_records[rec["approval_key"]] = rec
+
+        bind_errors: List[str] = []
+        req_fields = (
+            "binding_id", "uid", "oracle_ref", "expectation_sha256",
+            "test_sha256", "test_file", "test_name_pattern", "assertion_ref",
+        )
+        for raw_entry in data["approved_bindings"]:
+            if isinstance(raw_entry, dict):
+                if all(isinstance(raw_entry.get(k), str) and raw_entry.get(k) for k in req_fields):
+                    akey = compute_binding_approval_key(**{k: raw_entry[k] for k in req_fields})
+                    if raw_entry.get("approval_key") and raw_entry["approval_key"] != akey:
+                        bind_errors.append(f"approved_bindings '{raw_entry['binding_id']}': approval_key mismatch")
+                        continue
+                    existing_records[akey] = {"approval_key": akey, **{k: raw_entry[k] for k in req_fields}}
+                elif isinstance(raw_entry.get("approval_key"), str) and raw_entry["approval_key"] in cards_by_key:
+                    card = cards_by_key[raw_entry["approval_key"]]
+                    existing_records[card["approval_key"]] = {
+                        "approval_key": card["approval_key"],
+                        **{k: card[k] for k in req_fields},
+                    }
+                else:
+                    bind_errors.append(
+                        f"approved_bindings entry {raw_entry!r} must include all fields {list(req_fields)} or match a pending review card"
+                    )
+            elif isinstance(raw_entry, str):
+                if raw_entry in cards_by_key:
+                    card = cards_by_key[raw_entry]
+                    existing_records[card["approval_key"]] = {
+                        "approval_key": card["approval_key"],
+                        **{k: card[k] for k in req_fields},
+                    }
+                elif raw_entry.startswith("sha256:") and len(raw_entry) == 71:
+                    existing_records[raw_entry] = {"approval_key": raw_entry}
+                elif raw_entry in cards_by_bid and len(cards_by_bid[raw_entry]) == 1:
+                    card = cards_by_bid[raw_entry][0]
+                    existing_records[card["approval_key"]] = {
+                        "approval_key": card["approval_key"],
+                        **{k: card[k] for k in req_fields},
+                    }
+                else:
+                    bind_errors.append(
+                        f"approved_bindings '{raw_entry}' cannot be approved by bare ID without a unique matching card in .qsf/pending-binding-reviews.json"
+                    )
+            else:
+                bind_errors.append(f"unsupported approved_bindings entry: {raw_entry!r}")
+
+        if bind_errors:
+            return {"ok": False, "exit_code": 2, "errors": bind_errors}
+        state["h2_approved_bindings"] = [existing_records[k] for k in sorted(existing_records)]
 
     state["h2_approval"] = {
         "approved": True,

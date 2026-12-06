@@ -18,40 +18,50 @@ MAX_EXPANSION_DEPTH = 3
 # Ordered from most dangerous to least dangerous
 SEVERITY_ORDER = {"safe": 0, "side_effect": 1, "unknown": 2, "destructive": 3}
 
-_DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("rm -rf", re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r|\brm\s+-rf\b")),
-    ("git clean", re.compile(r"\bgit\s+clean\b")),
-    ("git reset --hard", re.compile(r"\bgit\s+reset\s+--hard\b")),
-    ("git push", re.compile(r"\bgit\s+push\b")),
-    ("git tag", re.compile(r"\bgit\s+tag\b")),
-    ("simctl erase", re.compile(r"\bsimctl\s+erase\b")),
-    ("adb uninstall", re.compile(r"\badb\s+(?:-s\s+\S+\s+)?uninstall\b")),
-    ("pm clear", re.compile(r"\bpm\s+clear\b")),
-    ("db drop/reset", re.compile(r"\b(?:drop\s+database|drop\s+table|db:reset|db:drop|prisma\s+migrate\s+reset)\b", re.I)),
-    ("deploy/publish/release", re.compile(r"\b(?:npm|yarn|pnpm)\s+publish\b|\bfastlane\s+deliver\b|\btwine\s+upload\b|\bgh\s+release\s+create\b|\bterraform\s+destroy\b|\bvercel\s+--prod\b")),
-    ("prod url mutation", re.compile(r"\bcurl\b.*\b(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--data)\b.*https?://(?!localhost|127\.0\.0\.1)", re.I)),
+# Canonical rule specs: (label, regex_pattern, ignore_case) — mirrored identically in `qsf_rt.py`
+DESTRUCTIVE_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("rm -rf", r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r|\brm\s+-rf\b", False),
+    ("git clean", r"\bgit\s+clean\b", False),
+    ("git reset --hard", r"\bgit\s+reset\s+--hard\b", False),
+    ("git push", r"\bgit\s+push\b", False),
+    ("git tag", r"\bgit\s+tag\b", False),
+    ("simctl erase", r"\bsimctl\s+erase\b", False),
+    ("adb uninstall", r"\badb\s+(?:-s\s+\S+\s+)?uninstall\b", False),
+    ("pm clear", r"\bpm\s+clear\b", False),
+    ("db drop/reset", r"\b(?:drop\s+database|drop\s+table|db:reset|db:drop|prisma\s+migrate\s+reset)\b", True),
+    ("deploy/publish/release", r"\b(?:npm|yarn|pnpm)\s+publish\b|\bfastlane\s+deliver\b|\btwine\s+upload\b|\bgh\s+release\s+create\b|\bterraform\s+destroy\b|\bvercel\s+--prod\b", False),
+    ("prod url mutation", r"\bcurl\b.*(?<!\S)(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--data(?:-[a-z]+)?)(?=\s|=).*https?://(?!localhost|127\.0\.0\.1)", True),
 )
 
-_SIDE_EFFECT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("cap sync/native", re.compile(r"\bcap\s+(?:sync|copy|add|update)\b")),
-    ("package install", re.compile(r"\b(?:npm|yarn|pnpm)\s+(?:install|ci|add|remove|update)\b|\bpip3?\s+install\b|\bbrew\s+install\b")),
-    ("device install", re.compile(r"\bdevicectl\s+device\s+install\b|\badb\s+(?:-s\s+\S+\s+)?install\b|\bgradlew\s+.*install\w*\b")),
-    ("dev server", re.compile(r"\b(?:vite|next\s+dev|webpack-dev-server|npm\s+run\s+(?:dev|start|serve|preview)|python3?\s+-m\s+http\.server)\b")),
-    ("apk/xcode archive", re.compile(r"\b(?:npm|yarn|pnpm)\s+run\s+(?:apk|playtest|ios|android)\b|\bxcodebuild\s+archive\b|\bgradlew\s+.*assemble\w*\b")),
-    ("git write", re.compile(r"\bgit\s+(?:commit|checkout|merge|rebase|stash|add)\b")),
-    ("codegen/format write", re.compile(r"\b(?:prettier\s+--write|eslint\s+--fix|ruff\s+check\s+--fix|black\s+(?!.*--check))\b")),
+SIDE_EFFECT_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("cap sync/native", r"\bcap\s+(?:sync|copy|add|update)\b", False),
+    ("package install", r"\b(?:npm|yarn|pnpm)\s+(?:install|ci|add|remove|update)\b|\bpip3?\s+install\b|\bbrew\s+install\b", False),
+    ("device install", r"\bdevicectl\s+device\s+install\b|\badb\s+(?:-s\s+\S+\s+)?install\b|\bgradlew\s+.*install\w*\b", False),
+    ("dev server", r"\b(?:vite(?!\s+build\b)|next\s+dev|webpack-dev-server|npm\s+run\s+(?:dev|start|serve|preview)|python3?\s+-m\s+http\.server)\b", False),
+    ("apk/xcode archive", r"\b(?:npm|yarn|pnpm)\s+run\s+(?:apk|playtest|ios|android)\b|\bxcodebuild\s+archive\b|\bgradlew\s+.*assemble\w*\b", False),
+    ("git write", r"\bgit\s+(?:commit|checkout|merge|rebase|stash|add)\b", False),
+    ("codegen/format write", r"\b(?:prettier\b.*--write|eslint\b.*--fix|ruff\s+check\b.*--fix|black\s+(?!.*--check))\b", False),
 )
 
-_SAFE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("node test/lint/typecheck/build", re.compile(r"^(?:npx\s+)?(?:vitest|jest|tsc|eslint|prettier\s+--check|tsx|node|playwright|mocha|ava|tap|biome|vite\s+build)\b")),
-    ("python test/lint/check", re.compile(r"^(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest|py_compile|qsf|mypy|ruff|flake8)|pytest|mypy|ruff\s+check|flake8|black\s+--check)\b")),
-    ("swift test/build", re.compile(r"^swift\s+(?:test|build|package\s+(?:dump-package|describe))\b")),
-    ("xcodebuild test", re.compile(r"^xcodebuild\b.*\b(?:test|build-for-testing|-list)\b")),
-    ("gradle test/check", re.compile(r"^(?:\./)?gradlew\s+(?:test\w*|check|lint\w*|compile\w*|tasks)\b")),
-    ("godot headless", re.compile(r"^godot\b.*--headless\b")),
-    ("cargo/go test", re.compile(r"^(?:cargo|go)\s+(?:test|check|vet|build|clippy)\b")),
-    ("readonly shell", re.compile(r"^(?:echo|true|false|pwd|ls|cat|head|tail|wc|grep|rg|git\s+(?:status|diff|log|rev-parse|ls-files))\b")),
+SAFE_RULE_SPECS: Tuple[Tuple[str, str, bool], ...] = (
+    ("node test/lint/typecheck/build", r"^(?:npx\s+)?(?:vitest|jest|tsc|eslint|prettier\s+--check|tsx|node|playwright|mocha|ava|tap|biome|vite\s+build)\b", False),
+    ("python test/lint/check", r"^(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest|py_compile|qsf|mypy|ruff|flake8)|pytest|mypy|ruff\s+check|flake8|black\s+--check)\b", False),
+    ("swift test/build", r"^swift\s+(?:test|build|package\s+(?:dump-package|describe))\b", False),
+    ("xcodebuild test", r"^xcodebuild\b.*\b(?:test|build-for-testing|-list)\b", False),
+    ("gradle test/check", r"^(?:\./)?gradlew\s+(?:test\w*|check|lint\w*|compile\w*|tasks)\b", False),
+    ("godot headless", r"^godot\b.*--headless\b", False),
+    ("cargo/go test", r"^(?:cargo|go)\s+(?:test|check|vet|build|clippy)\b", False),
+    ("readonly shell", r"^(?:echo|true|false|pwd|ls|cat|head|tail|wc|grep|rg|git\s+(?:status|diff|log|rev-parse|ls-files))\b", False),
 )
+
+
+def _compile_rule_specs(specs: Tuple[Tuple[str, str, bool], ...]) -> Tuple[Tuple[str, re.Pattern[str]], ...]:
+    return tuple((label, re.compile(pat, re.I if icase else 0)) for label, pat, icase in specs)
+
+
+_DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = _compile_rule_specs(DESTRUCTIVE_RULE_SPECS)
+_SIDE_EFFECT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = _compile_rule_specs(SIDE_EFFECT_RULE_SPECS)
+_SAFE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = _compile_rule_specs(SAFE_RULE_SPECS)
 
 _ENV_PREFIX_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)\s+(.*)$")
 _NPM_RUN_RE = re.compile(r"^(?:npm|pnpm|yarn)\s+(?:run\s+)?([A-Za-z0-9_:-]+)(?:\s+--\s+(.*))?$")

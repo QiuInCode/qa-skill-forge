@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -118,8 +119,9 @@ def expand_repo_globs(repo_root: Path, patterns: Sequence[str]) -> List[str]:
     """Expand file/glob patterns relative to repo_root deterministically."""
     expanded: set[str] = set()
     for pat in patterns:
-        if any(ch in pat for ch in ("*", "?", "[")):
-            for match in repo_root.glob(pat):
+        eff_pat = f"{pat}/*" if pat.endswith("/**") else pat
+        if any(ch in eff_pat for ch in ("*", "?", "[")):
+            for match in repo_root.glob(eff_pat):
                 if not match.is_file():
                     continue
                 rel = match.relative_to(repo_root)
@@ -586,13 +588,106 @@ def check_mechanical_assertion_ast(
     return "delegated_h2", f"unsupported assertion statement '{type(stmt).__name__}' delegated to H2 review"
 
 
+def compute_binding_approval_key(
+    *,
+    binding_id: str,
+    uid: str,
+    oracle_ref: str,
+    expectation_sha256: str,
+    test_sha256: str,
+    test_file: str,
+    test_name_pattern: str,
+    assertion_ref: str,
+) -> str:
+    """Canonical fingerprint binding an H2 semantic approval to exact expectation, assertion body, and target case."""
+    payload = json.dumps(
+        {
+            "binding_id": binding_id,
+            "uid": uid,
+            "oracle_ref": oracle_ref,
+            "expectation_sha256": expectation_sha256,
+            "test_sha256": test_sha256,
+            "test_file": test_file,
+            "test_name_pattern": test_name_pattern,
+            "assertion_ref": assertion_ref,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return sha256_text(payload)
+
+
+def _is_binding_h2_approved(
+    approval_key: str,
+    h2_approved_bindings: Optional[Iterable[Any]],
+) -> bool:
+    """Match ONLY exact approval_key digests or full 8-field semantic approval dicts (NEVER bare binding_id strings)."""
+    if not h2_approved_bindings:
+        return False
+    for entry in h2_approved_bindings:
+        if isinstance(entry, str):
+            if entry == approval_key and entry.startswith("sha256:") and len(entry) == 71:
+                return True
+        elif isinstance(entry, dict):
+            if entry.get("approval_key") == approval_key:
+                # Re-verify fields if present so tampering with fields cannot bypass key
+                req_keys = (
+                    "binding_id", "uid", "oracle_ref", "expectation_sha256",
+                    "test_sha256", "test_file", "test_name_pattern", "assertion_ref",
+                )
+                if all(isinstance(entry.get(k), str) and entry.get(k) for k in req_keys):
+                    recomputed = compute_binding_approval_key(**{k: entry[k] for k in req_keys})
+                    if recomputed == approval_key:
+                        return True
+                elif set(entry.keys()) == {"approval_key"}:
+                    return True
+            else:
+                req_keys = (
+                    "binding_id", "uid", "oracle_ref", "expectation_sha256",
+                    "test_sha256", "test_file", "test_name_pattern", "assertion_ref",
+                )
+                if all(isinstance(entry.get(k), str) and entry.get(k) for k in req_keys):
+                    if compute_binding_approval_key(**{k: entry[k] for k in req_keys}) == approval_key:
+                        return True
+    return False
+
+
+def match_run_case(
+    cases: Sequence[Dict[str, Any]],
+    test_file: str,
+    test_name_pattern: str,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Match target case strictly: exact full ID first; bare method name ONLY when uniquely matched in `test_file`."""
+    exact = [
+        c for c in cases
+        if c.get("test_file") == test_file and c.get("test_name") == test_name_pattern
+    ]
+    if len(exact) == 1:
+        return exact[0], "ok"
+    if len(exact) > 1:
+        return None, "ambiguous_target_case"
+
+    if "::" not in test_name_pattern:
+        suffix = f"::{test_name_pattern}"
+        legacy = [
+            c for c in cases
+            if c.get("test_file") == test_file and str(c.get("test_name", "")).endswith(suffix)
+        ]
+        if len(legacy) == 1:
+            return legacy[0], "ok"
+        if len(legacy) > 1:
+            return None, "ambiguous_target_case"
+
+    return None, "target_case_not_in_run"
+
+
 def verify_binding_candidate(
     candidate: Dict[str, Any],
     policy: Dict[str, Any],
     run_record: Dict[str, Any],
     current_snapshot: Dict[str, Any],
     repo_root: Path,
-    h2_approved_bindings: Optional[Iterable[str]] = None,
+    h2_approved_bindings: Optional[Iterable[Any]] = None,
 ) -> Dict[str, Any]:
     """Verify a `bindings:verify` candidate and emit a schema-clean binding (DESIGN.md v1.8)."""
     errors: List[str] = []
@@ -673,15 +768,20 @@ def verify_binding_candidate(
     if (run_record.get("env_vars") or {}) != (candidate.get("env_vars") or {}):
         errors.append("run_id env_vars do not match candidate env_vars")
 
-    matched_case = None
-    for c in run_record.get("cases", []):
-        if c.get("test_file") == candidate["test_file"] and c.get("test_name") == candidate["test_name_pattern"]:
-            matched_case = c
-            break
+    matched_case, match_status = match_run_case(
+        run_record.get("cases", []),
+        candidate["test_file"],
+        candidate["test_name_pattern"],
+    )
     if matched_case is None:
-        errors.append(
-            f"target test case ({candidate['test_file']}::{candidate['test_name_pattern']}) was NOT executed in run '{run_record.get('run_id')}'"
-        )
+        if match_status == "ambiguous_target_case":
+            errors.append(
+                f"target test case ({candidate['test_file']}::{candidate['test_name_pattern']}) matched multiple cases in run '{run_record.get('run_id')}'; specify full Class::method identifier"
+            )
+        else:
+            errors.append(
+                f"target test case ({candidate['test_file']}::{candidate['test_name_pattern']}) was NOT executed in run '{run_record.get('run_id')}'"
+            )
     elif matched_case.get("status") != "pass":
         errors.append(f"target test case did not pass (status={matched_case.get('status')!r})")
     elif mode == "assertion_trace":
@@ -706,24 +806,42 @@ def verify_binding_candidate(
     if errors:
         return {"ok": False, "status": "rejected", "errors": errors}
 
-    if needs_h2 and bid not in set(h2_approved_bindings or ()):
+    # Compute bound test block hash & semantic H2 approval key BEFORE checking H2 approval!
+    effective_body_ref = test_body_ref or inferred_body_ref
+    hash_target = effective_body_ref or candidate["assertion_ref"]
+    live_test_sha = compute_test_block_sha256(repo_root, hash_target)
+    approval_key = compute_binding_approval_key(
+        binding_id=bid,
+        uid=uid,
+        oracle_ref=oracle_ref,
+        expectation_sha256=oracle["expectation_sha256"],
+        test_sha256=live_test_sha,
+        test_file=candidate["test_file"],
+        test_name_pattern=candidate["test_name_pattern"],
+        assertion_ref=candidate["assertion_ref"],
+    )
+
+    if needs_h2 and not _is_binding_h2_approved(approval_key, h2_approved_bindings):
         return {
             "ok": False,
             "status": "pending_h2_review",
             "errors": [],
             "review_card": {
+                "approval_key": approval_key,
                 "binding_id": bid,
                 "uid": uid,
                 "oracle_ref": oracle_ref,
                 "expectation_text": oracle.get("expectation_text", ""),
+                "expectation_sha256": oracle["expectation_sha256"],
+                "test_file": candidate["test_file"],
+                "test_name_pattern": candidate["test_name_pattern"],
                 "assertion_ref": candidate["assertion_ref"],
+                "test_sha256": live_test_sha,
                 "assertion_snippet": assertion_src,
             },
         }
 
     # Build schema-clean output (NEVER copy transient candidate fields like run_id)
-    effective_body_ref = test_body_ref or inferred_body_ref
-    hash_target = effective_body_ref or candidate["assertion_ref"]
     signed: Dict[str, Any] = {
         "binding_id": bid,
         "uid": uid,
@@ -735,7 +853,7 @@ def verify_binding_candidate(
         "assertion_ref": candidate["assertion_ref"],
         "oracle_ref": oracle_ref,
         "verified_expectation_sha256": oracle["expectation_sha256"],
-        "verified_test_sha256": compute_test_block_sha256(repo_root, hash_target),
+        "verified_test_sha256": live_test_sha,
         "mode": mode,
     }
     if effective_body_ref:

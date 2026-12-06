@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qsf.evals import MockAgentAdapter, compute_bench_metrics, install_frozen_skill_for_bench, prepare_clean_patched_snapshot, run_bench
+from qsf.evals import MockAgentAdapter, compute_bench_metrics, install_frozen_skill_for_bench, make_verified_skill_load_event, prepare_clean_patched_snapshot, run_bench
 from qsf.runtime.qsf_gtp import gtp_sim, gtp_solve, wilson_ci95
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,11 +132,15 @@ class TestGTPAndBench(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             base_repo = root / "base"
-            base_repo.mkdir()
+            (base_repo / "tests").mkdir(parents=True)
             (base_repo / "app.py").write_text("VALUE = 20\n", encoding="utf-8")
+            (base_repo / "tests" / "test_app.py").write_text(
+                "import unittest, app\nclass T(unittest.TestCase):\n    def test_val(self): self.assertEqual(app.VALUE, 20)\n",
+                encoding="utf-8",
+            )
             subprocess.check_call(["git", "init", "-q"], cwd=str(base_repo))
             subprocess.check_call(["git", "config", "user.email", "t@t"], cwd=str(base_repo))
-            subprocess.check_call(["git", "config", "user.name", "t"], cwd=str(base_repo))
+            subprocess.check_call(["git", "config", "user.name", "QSF Test"], cwd=str(base_repo))
             subprocess.check_call(["git", "add", "-A"], cwd=str(base_repo))
             subprocess.check_call(["git", "commit", "-q", "-m", "c1"], cwd=str(base_repo))
             (base_repo / "README.md").write_text("# Demo\n", encoding="utf-8")
@@ -153,9 +157,13 @@ class TestGTPAndBench(unittest.TestCase):
             self.assertEqual((snap_repo / "app.py").read_text(encoding="utf-8"), "VALUE = 19\n")
 
             # Frozen skill installation strips evals/ and writes trust only to temp qsf_home
-            frozen = root / "frozen-skill"
+            frozen = root / "demo-testing"
             (frozen / "evals").mkdir(parents=True)
-            (frozen / "SKILL.md").write_text("---\nname: \"demo-testing\"\ndescription: \"Tests demo.\"\n---\n# demo\n", encoding="utf-8")
+            (frozen / "SKILL.md").write_text(
+                "---\nname: \"demo-testing\"\ndescription: \"Tests demo-testing core behavior. Use when testing demo.\"\n---\n\n"
+                "# demo-testing\n\n## Red lines\n- No destructive operations.\n",
+                encoding="utf-8",
+            )
             (frozen / "evals" / "secret.json").write_text("{}", encoding="utf-8")
             (frozen / "manifest.json").write_text(json.dumps({"commands": [{"id": "cmd-01", "cmd": "python3 -m unittest", "cwd": ".", "env_vars": {}}]}), encoding="utf-8")
 
@@ -164,19 +172,45 @@ class TestGTPAndBench(unittest.TestCase):
             self.assertFalse((inst / "evals").exists())
             self.assertTrue((bench_home / "trust.json").is_file())
 
-            # Full run_bench with mock adapter
+            # Full run_bench with trusted evaluator verify_cmd and mock adapter emitting verifiable load event
             bdir = root / "bench_case"
             (bdir / "bugs").mkdir(parents=True)
             (bdir / "bugs" / "B-01.patch").write_text(patch.read_text(encoding="utf-8"), encoding="utf-8")
             (bdir / "bugs" / "B-01.toml").write_text(
                 f'id = "B-01"\ncategory = "business"\npatch = "B-01.patch"\nbase_commit = "{base_sha}"\nsplit = "held-out"\nseverity = "S2"\n'
-                '[expect]\nfiles_any = ["app.py"]\nroot_cause = "value changed nineteen"\n',
+                f'verify_cmd = "{sys.executable} -m unittest discover -s tests -v"\n'
+                '[expect]\nfiles_any = ["app.py"]\nroot_cause = "reward nineteen instead twenty"\n',
                 encoding="utf-8",
             )
-            mock_adp = MockAgentAdapter(lambda p, cwd, sdirs: "Found bug in app.py: value changed nineteen" if sdirs else "No bugs found")
+            mock_adp = MockAgentAdapter(
+                lambda p, cwd, sdirs: {
+                    "transcript": json.dumps({
+                        "title": "VALUE off by one",
+                        "files": ["app.py"],
+                        "symptom": "reward returns nineteen instead of twenty",
+                        "root_cause": "app.VALUE returns nineteen instead of twenty",
+                        "repro": ["python3 -m unittest discover -s tests -v"],
+                    }),
+                    "loaded_skill_events": [make_verified_skill_load_event(d) for d in sdirs],
+                } if sdirs else json.dumps({
+                    "title": "Clean audit",
+                    "files": ["app.py"],
+                    "symptom": "No defect found; reward nineteen did not occur",
+                    "root_cause": "none",
+                    "repro": [],
+                    "status": "no_bug",
+                })
+            )
             rep = run_bench(bdir, base_repo, arms=("A0", "A2"), agent_names=("mock",), split="held-out", repeat=2, frozen_skill_dir=frozen, adapters={"mock": mock_adp})
+            self.assertTrue(rep["ok"], rep)
+            self.assertEqual(rep["status"], "complete")
             self.assertEqual(rep["metrics"]["arms"]["A0"]["mean_single_run_detection"], 0.0)
             self.assertEqual(rep["metrics"]["arms"]["A2"]["mean_single_run_detection"], 1.0)
+            self.assertEqual(rep["frozen_skill"]["name"], "demo-testing")
+            a2_runs = [r for r in rep["runs"] if r["arm"] == "A2"]
+            self.assertTrue(all(r["skill_load_evidence"]["evals_stripped"] for r in a2_runs))
+            self.assertTrue(all(r["skill_load_evidence"]["verified_skill_loaded"] for r in a2_runs))
+            self.assertTrue(all(r["skill_load_evidence"]["host_evidence"]["verified_loaded_skills"] == ["demo-testing"] for r in a2_runs))
 
     def test_zero_install_meta_skill_cli(self) -> None:
         shim = ROOT / "skills" / "qa-skill-forge" / "scripts" / "qsf.py"

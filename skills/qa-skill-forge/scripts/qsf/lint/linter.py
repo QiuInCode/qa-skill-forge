@@ -8,8 +8,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from qsf.anchors import verify_evidence
 from qsf.frontmatter import ALLOWED_KEYS, FrontmatterError, parse_skill_markdown
-from qsf.runtime_eval import compute_cmd_deps_sha
+from qsf.paths import kb_dir
+from qsf.runtime_eval import (
+    compute_cmd_deps_sha,
+    compute_expectation_sha256,
+    compute_files_sha256,
+    sha256_text,
+)
 
 _NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 _REF_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./-])(references/[A-Za-z0-9_./-]+\.md)")
@@ -436,6 +443,65 @@ def lint_skill(
                         )
                     )
 
+    # 8. Full-mode binding integrity: every test binding MUST reference an active universe UID, policy oracle, and manifest command
+    tb_file = sdir / "assets" / "test-bindings.json"
+    if tb_file.is_file():
+        tb_data = json.loads(tb_file.read_text(encoding="utf-8"))
+        uni_file = sdir / "assets" / "universe.json"
+        pol_file = sdir / "assets" / "policy.json"
+        active_uids: set[str] | None = None
+        if uni_file.is_file():
+            uni = json.loads(uni_file.read_text(encoding="utf-8"))
+            active_uids = {it["uid"] for it in uni.get("items", []) if isinstance(it, dict) and not it.get("exempt")}
+        valid_oracles: set[str] | None = None
+        if pol_file.is_file():
+            pol = json.loads(pol_file.read_text(encoding="utf-8"))
+            valid_oracles = set((pol.get("oracles") or {}).keys())
+        valid_cmds: set[str] | None = None
+        if manifest_file.is_file():
+            mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
+            valid_cmds = {c.get("id") for c in mdata.get("commands", []) if isinstance(c, dict) and c.get("id")}
+
+        for uid_key, blist in sorted((tb_data.get("bindings") or {}).items()):
+            if active_uids is not None and uid_key not in active_uids:
+                report.issues.append(
+                    LintIssue(
+                        "error",
+                        "consistency.orphan-binding-uid",
+                        "assets/test-bindings.json",
+                        f"orphaned test binding for UID '{uid_key}' which does not exist as an active item in assets/universe.json",
+                    )
+                )
+            for b in blist if isinstance(blist, list) else []:
+                bid = b.get("binding_id", "?")
+                if b.get("uid") != uid_key:
+                    report.issues.append(
+                        LintIssue(
+                            "error",
+                            "consistency.binding-uid-mismatch",
+                            "assets/test-bindings.json",
+                            f"binding '{bid}' has uid '{b.get('uid')}' != map key '{uid_key}'",
+                        )
+                    )
+                if valid_oracles is not None and b.get("oracle_ref") not in valid_oracles:
+                    report.issues.append(
+                        LintIssue(
+                            "error",
+                            "consistency.orphan-binding-oracle",
+                            "assets/test-bindings.json",
+                            f"binding '{bid}' references unknown oracle_ref '{b.get('oracle_ref')}' not in assets/policy.json",
+                        )
+                    )
+                if valid_cmds is not None and b.get("cmd_id") not in valid_cmds:
+                    report.issues.append(
+                        LintIssue(
+                            "error",
+                            "consistency.orphan-binding-cmd",
+                            "assets/test-bindings.json",
+                            f"binding '{bid}' references unknown cmd_id '{b.get('cmd_id')}' not in manifest.json",
+                        )
+                    )
+
     if profile_path is not None:
         ppath = Path(profile_path)
         if ppath.is_file():
@@ -454,6 +520,93 @@ def lint_skill(
                                 f"referenced entity ID '{eid}' does not exist in profile",
                             )
                         )
+            # Cross-check bundled policy.json oracles & manifest profile_sha against current profile.json
+            pol_file = sdir / "assets" / "policy.json"
+            if pol_file.is_file():
+                pol = json.loads(pol_file.read_text(encoding="utf-8"))
+                pol_oracles = pol.get("oracles") or {}
+                for po in profile.get("oracles", []):
+                    oid = po.get("id")
+                    if not oid:
+                        continue
+                    exp_sha = compute_expectation_sha256(po.get("definition", ""))
+                    if oid not in pol_oracles:
+                        report.issues.append(
+                            LintIssue(
+                                "error",
+                                "consistency.policy-oracle-missing",
+                                "assets/policy.json",
+                                f"profile oracle '{oid}' missing from assets/policy.json (re-run `qsf plan` and `qsf emit`)",
+                            )
+                        )
+                    elif pol_oracles[oid].get("expectation_sha256") != exp_sha:
+                        report.issues.append(
+                            LintIssue(
+                                "error",
+                                "consistency.policy-oracle-drift",
+                                "assets/policy.json",
+                                f"oracle '{oid}' expectation_sha256 in assets/policy.json does not match current profile.json (re-run `qsf plan` and `qsf emit`)",
+                            )
+                        )
+                    elif rroot is not None:
+                        ed = pol_oracles[oid].get("expectation_deps") or []
+                        if ed and compute_files_sha256(rroot, ed) != pol_oracles[oid].get("expectation_deps_sha"):
+                            report.issues.append(
+                                LintIssue(
+                                    "error",
+                                    "consistency.policy-spec-deps-drift",
+                                    "assets/policy.json",
+                                    f"oracle '{oid}' expectation_deps files drifted since policy.json was built",
+                                )
+                            )
+            # Re-verify profile expectation_evidence anchors against live repo_root (catches spec edits after H1)
+            if rroot is not None:
+                kroot = kb_dir()
+                for part in ("features", "business_rules", "oracles", "invariants"):
+                    for item in profile.get(part, []) or []:
+                        if not isinstance(item, dict):
+                            continue
+                        eid = item.get("id", part)
+                        for ev in item.get("expectation_evidence", []) or []:
+                            if isinstance(ev, dict) and ev.get("kind") in ("doc", "config", "code"):
+                                vres = verify_evidence(ev, rroot, kb_root=kroot)
+                                if not vres.ok:
+                                    report.issues.append(
+                                        LintIssue(
+                                            "error",
+                                            "consistency.spec-evidence-drift",
+                                            "assets/policy.json",
+                                            f"{eid}: expectation_evidence no longer matches live source ({vres.message})",
+                                        )
+                                    )
+                        for sub_key in ("acceptance_criteria", "actions"):
+                            for sub in item.get(sub_key, []) or []:
+                                if not isinstance(sub, dict):
+                                    continue
+                                for ev in sub.get("expectation_evidence", []) or []:
+                                    if isinstance(ev, dict) and ev.get("kind") in ("doc", "config", "code"):
+                                        vres = verify_evidence(ev, rroot, kb_root=kroot)
+                                        if not vres.ok:
+                                            report.issues.append(
+                                                LintIssue(
+                                                    "error",
+                                                    "consistency.spec-evidence-drift",
+                                                    "assets/policy.json",
+                                                    f"{eid}/{sub_key}: expectation_evidence no longer matches live source ({vres.message})",
+                                                )
+                                            )
+            if manifest_file.is_file():
+                mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
+                live_profile_sha = sha256_text(json.dumps(profile, sort_keys=True, ensure_ascii=False))
+                if mdata.get("profile_sha") and mdata.get("profile_sha") != live_profile_sha:
+                    report.issues.append(
+                        LintIssue(
+                            "error",
+                            "consistency.manifest-profile-drift",
+                            "manifest.json",
+                            "manifest.json profile_sha does not match current .qsf/profile.json (re-run `qsf plan` and `qsf emit`)",
+                        )
+                    )
 
     return report
 

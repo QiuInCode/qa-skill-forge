@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,21 @@ TARGET_QSF = REPO_ROOT / "skills" / "qa-skill-forge" / "scripts" / "qsf"
 DATA_DIRS = ("kb", "schemas", "templates")
 
 
+def assert_runtime_safety_parity(repo_root: Path = REPO_ROOT) -> None:
+    """Verify `qsf.safety` and standalone `qsf_rt.py` share identical classification rule specs."""
+    src_root = str(repo_root / "src")
+    if src_root not in sys.path:
+        sys.path.insert(0, src_root)
+    from qsf import safety
+    from qsf.runtime import qsf_rt
+
+    for attr in ("DESTRUCTIVE_RULE_SPECS", "SIDE_EFFECT_RULE_SPECS", "SAFE_RULE_SPECS", "SAFE_ENV_ALLOWLIST"):
+        if getattr(safety, attr) != getattr(qsf_rt, attr):
+            raise RuntimeError(f"safety/runtime parity mismatch on {attr}: update qsf_rt.py to match qsf/safety.py")
+
+
 def sync_meta_skill(repo_root: Path = REPO_ROOT) -> Path:
+    assert_runtime_safety_parity(repo_root)
     src = repo_root / "src" / "qsf"
     dst = repo_root / "skills" / "qa-skill-forge" / "scripts" / "qsf"
     if dst.exists():
