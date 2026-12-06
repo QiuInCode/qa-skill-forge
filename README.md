@@ -1,7 +1,8 @@
 # qa-skill-forge (`qsf`)
 
-> **AI-era Testing SKILL Compiler** — compiles any software repository (Web, mobile, backend, CLI, or game) into a project-specific, evidence-backed, cross-agent `SKILL.md` package with a self-sufficient clean-clone Python runtime (`qsf_rt.py`).
+> Generate a QA Skill tailored to a Git repository. Capture test commands, business rules, and coverage targets, then run incremental checks from a clean clone with a standalone Python runtime.
 
+[![CI](https://github.com/QiuInCode/qa-skill-forge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/QiuInCode/qa-skill-forge/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B%20CLI%20%7C%203.8%2B%20Runtime-blue.svg)](#requirements)
 [![Dependencies](https://img.shields.io/badge/dependencies-zero%20third--party-brightgreen.svg)](#requirements)
@@ -14,7 +15,7 @@ Coding agents struggle to test real repositories consistently: generic prompts m
 
 `qa-skill-forge` treats a project's test strategy as a **compiled artifact** rather than an ad-hoc prompt:
 
-- **Agent-Hosted, CLI-Conducted**: Your coding agent (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Copilot, OpenCode) reads code and drafts structured models; a zero-dependency Python CLI drives the state machine, verifies live evidence anchors, enforces host-side execution trust, and renders deterministic gates.
+- **Agent modeling and CLI validation.** A coding agent reads the repository and submits a structured model. The Python CLI validates evidence, checks command authorization, and generates the Skill.
 - **Evidence-Backed & Anti-Cheat**: Separates `intent` expectations (docs, configs, human sign-off) from `implementation`-only guesses, checks bindings via straight-line AST reachability or explicit per-case receipts, and reports `Exercised%`, `Verified%`, and `StrongVerified%` separately.
 - **Clean-Clone Self-Sufficient Runtime**: Every generated SKILL ships with machine-readable `assets/{policy,universe,index,test-bindings}.json` and a single-file Python 3.8+ runtime (`scripts/qsf_rt.py`), so any fresh clone without `.qsf/` can run incremental `quick` checks, coverage ledgers, release gates, and optional Game Test Port (`gtp`) simulations out of the box.
 
@@ -130,8 +131,10 @@ qsf next --json
 qsf submit model:core_scope .qsf/inbox/core_scope.json
 # ...submit remaining batches until stage == "verify"
 
-# S3: Review expanded scripts and verify commands with host-side trust
-qsf verify --authorize
+# S3: Inspect proposed commands and any required authorization
+qsf verify
+# After reviewing the expanded commands, authorize and rerun if prompted
+# qsf verify --authorize
 
 # H1: Confirm P0 expectations, risks, exclusions, and red lines
 qsf submit h1 .qsf/h1-answers.json
@@ -153,8 +156,10 @@ No `qa-skill-forge` installation or `.qsf/` state is needed:
 ```bash
 RT=".agents/skills/<project>-testing/scripts/qsf_rt.py"
 
-# Incremental quick gate against your default branch (authorize once per host/script hash)
-python3 "$RT" quick --diff origin/main --authorize --json
+# Run incremental checks and inspect any authorization request
+python3 "$RT" quick --diff origin/main --json
+# After reviewing the expanded commands, authorize and rerun if prompted
+# python3 "$RT" quick --diff origin/main --authorize --json
 
 # Check if the SKILL has drifted from repo code/specs/commands
 python3 "$RT" freshness --json
@@ -251,7 +256,7 @@ PYTHONPATH=src python3 -m qsf lint skills/qa-skill-forge --spec-only
 
 ## Status
 
-`v0.1.0` — Suitable for human-supervised pilot usage in trusted repositories (SKILL generation, incremental `quick` checks, and local test/lint verification). Multi-host real-world held-out benchmark results (Claude Code / Codex / Gemini CLI detection gain, false-positive rate, and token cost) are still in progress.
+The v0.1 preview is ready for human-supervised pilots in trusted repositories. Start with Skill generation, incremental `quick` checks, and refresh. Standalone Python package distribution and real multi-host benchmark results remain pending.
 
 ## License
 

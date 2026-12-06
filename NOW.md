@@ -3,7 +3,7 @@
 更新：2026-12-06
 
 ## 阶段
-**`qa-skill-forge` v0.1.0 四轮独立复查的全部问题（累计 26 项：生成/快检/刷新/运行时/Bench 全部 P1 & P2）均已修复并补充回归测试**（56/56 单测与集成演练通过，仓库已公开并更新英文 README + Mermaid 原理图，待确认提交推送至远端 `main`）。
+**`qa-skill-forge` v0.1 预览可用于可信仓库的有人监督试点。** 四轮复查的修复和回归测试已随 `ca37d5a` 推送到公开仓库 `main`，本地 56 项测试全部通过。
 
 ## 四轮复查加固（2026-12-06）
 1. **Bench 在独立原始注入快照上执行评测验证**（`src/qsf/evals/bench.py`）：每个缺陷缓存只读原始注入快照 `pristine_patched_repo`，`verify_cmd` 与可选隔离 `repro_runner` 均针对 `(clean_repo, pristine_patched_repo)` 判分，不再受 Agent 在可写工作区 `work_repo` 顺手修改代码的影响。
@@ -48,8 +48,9 @@
 7. **KB v0.1、自包含元技能与发布同步**（`kb/`、`skills/qa-skill-forge/`、`tools/sync_skill.py`、`README.md`、`.github/workflows/ci.yml`）：零安装入口 `python3 skills/qa-skill-forge/scripts/qsf.py` 自检通过且 `qsf lint --spec-only` 0 error / 0 warning。
 
 ## 尚未覆盖的真实外部验证
-- 真实多宿主客户端（Claude Code / Codex / Gemini CLI）实跑 A0/A2/A2* 对照评测（`qsf-bench` 30 缺陷集实测与跨 Agent 稳定性指标）以及 PyPI / GitHub 首次发布，需由你授权外部 LLM 配额与 git 提交/推送后执行。
+- 真实项目的 Skill 冷安装与快检试点，以及 Claude Code、Codex、Gemini CLI 的留出集对照评测。
+- 独立 Python 安装包的资源打包与冷安装验收。
 
 ## 下一步建议
-1. 如需现在入库并推上 GitHub，请确认执行首次 `git commit` 与 `git push`。
-2. 如需启动 `cozy-crumbs` / `What-If-Chronicle` 真实试点生成与 `qsf-bench` 对照评测，指定目标仓库与使用的无头 Agent 即可开跑。
+1. 在 `cozy-crumbs` 开展生成、安装、正常改动与回归快检的有人监督试点。
+2. 准备留出缺陷集和可信评分器，完成试点宿主的加载验证后再测检出率、误报率和 Token 成本。
